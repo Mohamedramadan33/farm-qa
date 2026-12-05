@@ -1,0 +1,66 @@
+# Farm QA Audit - web console + YOLO inference service (+ optional dashboard)
+#
+#   cp .env.example .env      # add KOBO_TOKEN and GEMINI_API_KEY
+#   docker compose up --build
+#
+#   React console          : http://localhost:3000
+#   YOLO inference service : http://localhost:8001/health
+#
+# The Streamlit dashboard is opt-in:
+#   docker compose --profile dashboard up --build   ->  http://localhost:8501
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: farmqa-web:local
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      YOLO_INFER_URL: http://inference:8001
+    ports:
+      - "3000:3000"
+    volumes:
+      # SQLite (reviews, sessions, audit log) survives a container rebuild
+      - farmqa-data:/app/.data
+    depends_on:
+      - inference
+    restart: unless-stopped
+
+  inference:
+    build:
+      context: .
+      dockerfile: Dockerfile.inference
+    image: farmqa-inference:local
+    environment:
+      YOLO_MODEL_PATH: models/best.pt
+      YOLO_INFER_PORT: "8001"
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+
+  dashboard:
+    profiles: ["dashboard"]
+    image: farmqa-inference:local
+    build:
+      context: .
+      dockerfile: Dockerfile.inference
+    env_file:
+      - .env
+    command:
+      - streamlit
+      - run
+      - app.py
+      - --server.port=8501
+      - --server.address=0.0.0.0
+      - --server.headless=true
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
+
+volumes:
+  # Reviews, sessions and the audit log live in SQLite under /app/.data
+  farmqa-data:
