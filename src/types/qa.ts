@@ -36,6 +36,15 @@ export const FORM_STATUS_CHOICES: FormStatus[] = [
 export type ItemDecision = 'OK' | 'Reject' | 'Modify' | 'Clarify';
 export const ITEM_DECISIONS: ItemDecision[] = ['OK', 'Reject', 'Modify', 'Clarify'];
 
+// Arabic labels for the auditor-facing decision control. The stored value stays
+// the English enum above; only what the auditor reads changes.
+export const ITEM_DECISION_LABELS: Record<ItemDecision, string> = {
+  OK: 'مقبول',
+  Reject: 'مرفوض',
+  Modify: 'تعديل',
+  Clarify: 'استيضاح',
+};
+
 export interface UserSession {
   key: TeamMemberKey;
   name: string;
