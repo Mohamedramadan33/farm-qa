@@ -56,3 +56,19 @@ npm run lint                               # tsc --noEmit
 npm run build                              # tsc -b && vite build
 python3 -m unittest tests.test_pipeline    # Python pipeline tests
 ```
+
+### Measuring tree counts
+
+`scripts/measure-tree-count.ts` runs the real detection pipeline headless against a
+running server, so a count can be attributed to the tier that produced it instead of
+being guessed at. It needs `@napi-rs/canvas` (a browser-free canvas) installed
+locally, not as a dependency:
+
+```bash
+npm install --no-save @napi-rs/canvas
+NODE_ENV=production PORT=3100 npx tsx server.ts &
+npx tsx scripts/measure-tree-count.ts --base http://127.0.0.1:3100 --farms FAY-1042,BEH-4022
+```
+
+`scripts/ui-screenshots.mjs` does the same for the UI (needs `playwright` and
+`npx playwright install chromium`).
