@@ -384,6 +384,18 @@ const TREE_VISION_SYSTEM_INSTRUCTION = [
   'Return strictly valid JSON matching the schema.',
 ].join(' ');
 
+/**
+ * Spacing gate for Gemini calls. Free-tier keys are limited per minute, so the tile
+ * fan-out waits its turn instead of burning the quota and returning 429 on every tile.
+ */
+let geminiNextSlotMs = 0;
+async function paceGeminiCall(minIntervalMs: number): Promise<void> {
+  const now = Date.now();
+  const waitMs = Math.max(0, geminiNextSlotMs - now);
+  geminiNextSlotMs = Math.max(now, geminiNextSlotMs) + minIntervalMs;
+  if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+}
+
 function buildTreeVisionPrompt(tileW: number, tileH: number, mpp: number, isHighRes = false): string {
   const pxPerM = 1 / Math.max(mpp, 0.08);
   const youngPx = Math.max(6, Math.round((isHighRes ? 1.2 : 1.6) * pxPerM));
@@ -1159,7 +1171,11 @@ async function startServer() {
 
     const rawBoxes: ServerDetectionBox[] = [];
     const tileErrors: string[] = [];
-    const concurrency = isHighRes ? 3 : 4;
+    // Free-tier keys allow 5 generate-content requests per minute for the model, so the
+    // tile fan-out has to be paced. GEMINI_MIN_INTERVAL_MS sets the gap between requests
+    // (0 or unset keeps the parallel path a paid key can use).
+    const geminiMinIntervalMs = Math.max(0, Number(process.env.GEMINI_MIN_INTERVAL_MS) || 0);
+    const concurrency = geminiMinIntervalMs > 0 ? 1 : isHighRes ? 3 : 4;
 
     const runTile = async (tile: (typeof validTiles)[number]): Promise<void> => {
       const prompt = buildTreeVisionPrompt(tile.width, tile.height, mpp, isHighRes);
@@ -1172,8 +1188,9 @@ async function startServer() {
       const textPart = { text: prompt };
 
       let lastErr: unknown = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 4; attempt++) {
         try {
+          if (geminiMinIntervalMs > 0) await paceGeminiCall(geminiMinIntervalMs);
           const response = await ai.models.generateContent({
             model: modelName,
             contents: { parts: [imagePart, textPart] },
@@ -1240,8 +1257,13 @@ async function startServer() {
           lastErr = err;
           const msg = err instanceof Error ? err.message : String(err);
           const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(msg);
-          if (!isTransient || attempt === 2) break;
-          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          if (!isTransient || attempt === 3) break;
+          const retryMatch =
+            msg.match(/retry in ([\d.]+)\s*s/i) || msg.match(/"retryDelay"\s*:\s*"(\d+)s"/);
+          const waitMs = retryMatch
+            ? Math.round(Number(retryMatch[1]) * 1000) + 750
+            : 800 * (attempt + 1);
+          await new Promise((r) => setTimeout(r, waitMs));
         }
       }
       tileErrors.push(lastErr instanceof Error ? lastErr.message : String(lastErr));
