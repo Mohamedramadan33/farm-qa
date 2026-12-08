@@ -7,7 +7,10 @@
     "dev": "tsx server.ts",
     "build": "tsc -b && vite build",
     "start": "node server.ts",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "test:server": "tsx --test tests/server.test.ts",
+    "measure:trees": "tsx scripts/measure-tree-count.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
@@ -36,5 +39,8 @@
     "tsx": "^4.19.3",
     "typescript": "~5.7.2",
     "vite": "^6.2.0"
+  },
+  "engines": {
+    "node": ">=22.5.0"
   }
 }

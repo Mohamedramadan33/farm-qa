@@ -45,6 +45,7 @@ import {
 } from '../lib/farmQaCore';
 import { checkRules, type PgsRuleTableRow } from '../lib/pgsRules';
 import { resolveMediaUrl } from '../utils/mediaAssets';
+import { apiFetch } from '../lib/apiClient';
 import {
   FORM_STATUS_CHOICES,
   ITEM_DECISIONS,
@@ -182,7 +183,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const svgOverlayRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
-    fetch('/api/dataset/feedback/stats')
+    apiFetch('/api/dataset/feedback/stats')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { ok?: boolean; queuedTiles?: number } | null) => {
         if (d?.ok && typeof d.queuedTiles === 'number') {
@@ -951,7 +952,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         imageBase64: t.dataUrl,
         annotations: t.annotations,
       }));
-      const resp = await fetch('/api/dataset/feedback', {
+      const resp = await apiFetch('/api/dataset/feedback', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

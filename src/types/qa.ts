@@ -7,10 +7,10 @@ export interface TeamMember {
 }
 
 export const TEAM: Record<TeamMemberKey, TeamMember> = {
-  mohamed: { key: 'mohamed', email: 'mohamed@ebda.earth', name: 'Mohamed' },
-  mansy: { key: 'mansy', email: 'mansy.ayman@ebda.earth', name: 'Mansy' },
-  haidy: { key: 'haidy', email: 'haidy.abdelnasser@ebda.earth', name: 'Haidy' },
-  islam: { key: 'islam', email: 'eslam.ashraf@ebda.earth', name: 'Islam' },
+  mohamed: { key: 'mohamed', email: 'mohamed@example.org', name: 'Mohamed' },
+  mansy: { key: 'mansy', email: 'mansy@example.org', name: 'Mansy' },
+  haidy: { key: 'haidy', email: 'haidy@example.org', name: 'Haidy' },
+  islam: { key: 'islam', email: 'islam@example.org', name: 'Islam' },
 };
 
 export const TEAM_KEYS: TeamMemberKey[] = ['mohamed', 'mansy', 'haidy', 'islam'];

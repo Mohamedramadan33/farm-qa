@@ -12,14 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { DEFAULT_PASSWORD } from '../lib/workDivider';
-import type { TeamMemberKey, UserSession } from '../types/qa';
+import { apiJson } from '../lib/apiClient';
+import type { UserSession } from '../types/qa';
 
 export type ScopeMode = 'Specific Farm (Farm ID)' | 'By Submission Date' | 'All Farms';
 
 interface SidebarProps {
   user: UserSession;
-  passwords: Record<string, string>;
-  onChangePassword: (key: TeamMemberKey, newPassword: string) => void;
   onLogout: () => void;
   activeView: 'list' | 'review';
   hasLoadedForms: boolean;
@@ -38,8 +37,6 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   user,
-  passwords,
-  onChangePassword,
   onLogout,
   activeView,
   hasLoadedForms,
@@ -60,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [newPw, setNewPw] = useState('');
   const [newPw2, setNewPw2] = useState('');
   const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
 
   const [dividing, setDividing] = useState(false);
   const [divideLogs, setDivideLogs] = useState<string[]>([]);
@@ -68,14 +66,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [farmIdInput, setFarmIdInput] = useState('');
   const [dateInput, setDateInput] = useState('2026-11-02');
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwMsg(null);
-    const savedPw = passwords[user.key] ?? DEFAULT_PASSWORD;
-    if (oldPw !== savedPw) {
-      setPwMsg({ ok: false, text: 'الباسورد الحالي غلط.' });
-      return;
-    }
     if (newPw.length < 6) {
       setPwMsg({ ok: false, text: 'الباسورد الجديد لازم يكون 6 خانات على الأقل.' });
       return;
@@ -88,11 +81,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setPwMsg({ ok: false, text: 'الباسوردين مش متطابقين.' });
       return;
     }
-    onChangePassword(user.key, newPw);
-    setOldPw('');
-    setNewPw('');
-    setNewPw2('');
-    setPwMsg({ ok: true, text: 'تم تغيير الباسورد بنجاح.' });
+    setPwBusy(true);
+    try {
+      await apiJson('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: oldPw, newPassword: newPw }),
+      });
+      setOldPw('');
+      setNewPw('');
+      setNewPw2('');
+      setPwMsg({ ok: true, text: 'تم تغيير الباسورد بنجاح.' });
+    } catch (err) {
+      setPwMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'تعذّر تغيير الباسورد.',
+      });
+    } finally {
+      setPwBusy(false);
+    }
   };
 
   const handleDivideWorkClick = async () => {

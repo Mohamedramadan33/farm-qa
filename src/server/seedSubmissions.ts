@@ -98,8 +98,8 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'الحاج عبد الرحمن محمود',
-      rep_phone: '01018452390',
+      rep_name: 'مزارع تجريبي 1',
+      rep_phone: '01000000001',
       __009: 'مملوكة لمالك واحد',
       farm_area: '3.25',
       // ~117m x 117m = ~13,689 m2 = ~3.258 Feddan in Sinnuris, Faiyum Oasis
@@ -188,8 +188,8 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'محمود رجب عبد التواب',
-      rep_phone: '01124598321',
+      rep_name: 'مزارع تجريبي 2',
+      rep_phone: '01000000002',
       __009: 'مملوكة لمجموعة مزارعين',
       farm_area: '5.0',
       // ~145m x 145m = ~21,025 m2 = ~5.00 Feddan in Itsa, Faiyum
@@ -200,9 +200,9 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       irrigation_amount_feddan_year: '3100',
     },
     basins: [
-      { plot_owner: 'محمود رجب عبد التواب', basin_area: '2.0', farmer_phone: '01124598321' },
-      { plot_owner: 'أحمد عبد التواب حسن', basin_area: '1.5', farmer_phone: '01099881234' },
-      { plot_owner: 'سيد عبد الفتاح علي', basin_area: '1.0', farmer_phone: '01234567890' },
+      { plot_owner: 'مزارع تجريبي 2', basin_area: '2.0', farmer_phone: '01000000002' },
+      { plot_owner: 'مزارع تجريبي 3', basin_area: '1.5', farmer_phone: '01000000003' },
+      { plot_owner: 'مزارع تجريبي 4', basin_area: '1.0', farmer_phone: '01000000004' },
     ],
     boundary_trees: [{ tree_type: 'زيتون', tree_number: '112', boundary_photo: 'fay1048_olive.jpg' }],
     soil_samples: [
@@ -274,8 +274,8 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'إبراهيم السيد الغندور',
-      rep_phone: '01287412365',
+      rep_name: 'مزارع تجريبي 5',
+      rep_phone: '01000000005',
       __009: 'مملوكة لمالك واحد',
       // Entered 6.4 Feddan while GPS polygon is ~4.55 Feddan -> High Discrepancy!
       farm_area: '6.4',
@@ -357,8 +357,8 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'طه عبد العظيم المنياوي',
-      rep_phone: '01552348901',
+      rep_name: 'مزارع تجريبي 6',
+      rep_phone: '01000000006',
       __009: 'مملوكة لمالك واحد',
       farm_area: '3.90',
       // Recorded in crossed ("bowtie") order: BL -> TR -> TL -> BR so auto-untangle triggers!
@@ -439,9 +439,9 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'حسنين محمد الشاذلي',
+      rep_name: 'مزارع تجريبي 7',
       // Invalid Egyptian phone prefix 019 to trigger PGS phone validation!
-      rep_phone: '0198823412',
+      rep_phone: '01000000007',
       __009: 'مملوكة لمالك واحد',
       farm_area: '3.60',
       gps_outline_of_farm:
@@ -522,8 +522,8 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'جمال عبد الناصر دسوقي',
-      rep_phone: '01064217890',
+      rep_name: 'مزارع تجريبي 8',
+      rep_phone: '01000000008',
       __009: 'مملوكة لمالك واحد',
       farm_area: '3.60',
       // Near-duplicate polygon overlapping ~92% with BEH-4022 so crossChecks flags duplicate boundary!
@@ -604,8 +604,8 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'ربيع عبد المقصود صالح',
-      rep_phone: '01005127834',
+      rep_name: 'مزارع تجريبي 9',
+      rep_phone: '01000000009',
       __009: 'مملوكة لمالك واحد',
       farm_area: '2.50',
       gps_outline_of_farm:
@@ -684,8 +684,8 @@ export const SEED_SUBMISSIONS: RawKoboSubmission[] = [
       __010: 'شتوي 2026',
     },
     farm_details: {
-      rep_name: 'يوسف الصديق عبد اللطيف',
-      rep_phone: '01148920311',
+      rep_name: 'مزارع تجريبي 10',
+      rep_phone: '01000000010',
       __009: 'مملوكة لمالك واحد',
       farm_area: '2.95',
       gps_outline_of_farm:

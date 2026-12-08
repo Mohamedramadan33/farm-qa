@@ -18,7 +18,8 @@ import {
   runCrossChecks,
 } from './lib/farmQaCore';
 import { analyzeFarmSatellite } from './lib/satelliteAnalyzer';
-import { DETECTION_CONFIG, setDetectionAuthToken } from './services/satellite/config';
+import { DETECTION_CONFIG } from './services/satellite/config';
+import { AUTH_REQUIRED_EVENT, apiFetch } from './lib/apiClient';
 import { displayName } from './lib/workDivider';
 import {
   STATUS_PENDING,
@@ -40,7 +41,6 @@ import {
   type WorklistItem,
 } from './types/qa';
 
-const LS_PASSWORDS_KEY = 'ebda_farm_qa_passwords_v1';
 const LS_SESSION_KEY = 'ebda_farm_qa_session_v1';
 const LS_MASTER_REVIEWS_KEY = 'ebda_farm_qa_master_reviews_v1';
 const LS_FIELD_REVIEWS_KEY = 'ebda_farm_qa_field_reviews_v1';
@@ -52,16 +52,6 @@ interface FlashToast {
 }
 
 export function App() {
-  // Team authentication & password state
-  const [passwords, setPasswords] = useState<Record<string, string>>(() => {
-    try {
-      const raw = localStorage.getItem(LS_PASSWORDS_KEY);
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
-
   const [user, setUser] = useState<UserSession | null>(() => {
     try {
       const raw = localStorage.getItem(LS_SESSION_KEY);
@@ -143,9 +133,9 @@ export function App() {
     async (forceRefresh = false) => {
       try {
         const [subResp, asgResp, revResp] = await Promise.all([
-          fetch(`/api/kobo/submissions${forceRefresh ? '?refresh=1' : ''}`),
-          fetch('/api/team/assignments'),
-          fetch('/api/reviews'),
+          apiFetch(`/api/kobo/submissions${forceRefresh ? '?refresh=1' : ''}`),
+          apiFetch('/api/team/assignments'),
+          apiFetch('/api/reviews'),
         ]);
 
         if (!subResp.ok) {
@@ -206,30 +196,42 @@ export function App() {
     let active = true;
     if (user && !user.mustChangePassword) {
       fetchAllWorkspaceData(false);
-      fetch('/api/auth/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userKey: user.key }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { ok?: boolean; token?: string } | null) => {
-          if (!active) return;
-          if (data?.ok && data.token) {
-            setDetectionAuthToken(data.token);
-          }
-          setSatAuthReady(true);
-        })
-        .catch(() => {
-          if (active) setSatAuthReady(true);
-        });
+      setSatAuthReady(true);
     } else {
-      setDetectionAuthToken(null);
       setSatAuthReady(false);
     }
     return () => {
       active = false;
     };
   }, [user, fetchAllWorkspaceData]);
+
+  // Restore the server session on load: the HttpOnly cookie decides whether the
+  // saved UI session is still valid, and a 401 drops it.
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/auth/me')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; user?: UserSession } | null) => {
+        if (!active) return;
+        if (data?.ok && data.user) {
+          setUser(data.user);
+          localStorage.setItem(LS_SESSION_KEY, JSON.stringify(data.user));
+        } else {
+          setUser(null);
+          localStorage.removeItem(LS_SESSION_KEY);
+        }
+      })
+      .catch(() => undefined);
+    const onAuthRequired = () => {
+      setUser(null);
+      localStorage.removeItem(LS_SESSION_KEY);
+    };
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => {
+      active = false;
+      window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    };
+  }, []);
 
   // Derived column mappings
   const colsMap = useMemo(() => mapAllColumns(flatRows, columns), [flatRows, columns]);
@@ -606,23 +608,14 @@ export function App() {
     localStorage.setItem(LS_SESSION_KEY, JSON.stringify(session));
   };
 
-  const handlePasswordChange = (key: TeamMemberKey, newPassword: string) => {
-    setPasswords((prev) => {
-      const next = { ...prev, [key]: newPassword };
-      localStorage.setItem(LS_PASSWORDS_KEY, JSON.stringify(next));
-      return next;
-    });
-    if (user && user.key === key) {
-      const updatedUser: UserSession = { ...user, mustChangePassword: false };
-      setUser(updatedUser);
-      localStorage.setItem(LS_SESSION_KEY, JSON.stringify(updatedUser));
-    }
-  };
-
-  const handleLogout = () => {
+  const handleLogout = async () => {
     handleCancelSatelliteAi();
-    setDetectionAuthToken(null);
     setSatAuthReady(false);
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST', body: '{}' });
+    } catch {
+      // even if the call fails, drop the local session
+    }
     setUser(null);
     localStorage.removeItem(LS_SESSION_KEY);
     setLoadedRecords([]);
@@ -680,7 +673,7 @@ export function App() {
     target: TeamMemberKey,
     farmIds: Record<string, string>
   ) => {
-    const resp = await fetch('/api/team/reassign', {
+    const resp = await apiFetch('/api/team/reassign', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ subIds, target, by: user?.key, farmIds }),
@@ -693,7 +686,7 @@ export function App() {
   };
 
   const handleRedistributeEqual = async (subIds: string[], farmIds: Record<string, string>) => {
-    const resp = await fetch('/api/team/redistribute', {
+    const resp = await apiFetch('/api/team/redistribute', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ subIds, by: user?.key, farmIds }),
@@ -717,7 +710,7 @@ export function App() {
       farmCode: w.farmId,
       governorate: w.region,
     }));
-    const resp = await fetch('/api/team/divide-work', {
+    const resp = await apiFetch('/api/team/divide-work', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items, by: user?.key }),
@@ -779,7 +772,7 @@ export function App() {
       )
     );
 
-    await fetch('/api/reviews/save', {
+    await apiFetch('/api/reviews/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ master, fields: significantFields }),
@@ -794,7 +787,7 @@ export function App() {
           ? 'validation_status_not_approved'
           : 'validation_status_on_hold';
 
-      const kResp = await fetch('/api/kobo/validation-status', {
+      const kResp = await apiFetch('/api/kobo/validation-status', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ submissionId: master.submission_id, statusCode: code }),
@@ -817,7 +810,7 @@ export function App() {
       pushToast('warn', 'اختار Final Status غير Pending قبل الإرسال إلى Airtable.');
       return;
     }
-    const resp = await fetch('/api/airtable/sync', {
+    const resp = await apiFetch('/api/airtable/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(master),
@@ -832,9 +825,7 @@ export function App() {
   if (!user || user.mustChangePassword) {
     return (
       <LoginScreen
-        passwords={passwords}
         onLoginSuccess={handleLoginSuccess}
-        onPasswordChanged={handlePasswordChange}
         pendingForcedUser={user?.mustChangePassword ? user : null}
       />
     );
@@ -844,8 +835,6 @@ export function App() {
     <div className="min-h-screen h-screen flex bg-slate-50 overflow-hidden">
       <Sidebar
         user={user}
-        passwords={passwords}
-        onChangePassword={handlePasswordChange}
         onLogout={handleLogout}
         activeView={view}
         hasLoadedForms={loadedRecords.length > 0}

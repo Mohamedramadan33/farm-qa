@@ -8,10 +8,10 @@ while balancing governorate clusters and preventing regional silos.
 from typing import Dict, List, Any, Optional
 
 TEAM = {
-    "mohamed": {"key": "mohamed", "email": "mohamed@ebda.earth", "name": "Mohamed"},
-    "mansy": {"key": "mansy", "email": "mansy.ayman@ebda.earth", "name": "Mansy"},
-    "haidy": {"key": "haidy", "email": "haidy.abdelnasser@ebda.earth", "name": "Haidy"},
-    "islam": {"key": "islam", "email": "eslam.ashraf@ebda.earth", "name": "Islam"},
+    "mohamed": {"key": "mohamed", "email": "mohamed@example.org", "name": "Mohamed"},
+    "mansy": {"key": "mansy", "email": "mansy@example.org", "name": "Mansy"},
+    "haidy": {"key": "haidy", "email": "haidy@example.org", "name": "Haidy"},
+    "islam": {"key": "islam", "email": "islam@example.org", "name": "Islam"},
 }
 
 TEAM_KEYS = ["mohamed", "mansy", "haidy", "islam"]

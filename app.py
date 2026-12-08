@@ -145,7 +145,7 @@ def get_secret(key: str, default: str = "") -> str:
 # Read Secrets
 SECRET_KOBO_TOKEN = get_secret("KOBO_TOKEN")
 SECRET_KOBO_SERVER = get_secret("KOBO_SERVER", "https://kf.kobotoolbox.org")
-SECRET_KOBO_ASSET = get_secret("KOBO_ASSET_UID", "aX4NJWgge6tooXjfSYXhrq")
+SECRET_KOBO_ASSET = get_secret("KOBO_ASSET_UID", "")
 SECRET_AIRTABLE_KEY = get_secret("AIRTABLE_API_KEY") or get_secret("AIRTABLE_TOKEN")
 SECRET_AIRTABLE_BASE = get_secret("AIRTABLE_BASE_ID")
 SECRET_AIRTABLE_TABLE = get_secret("AIRTABLE_TABLE_NAME")

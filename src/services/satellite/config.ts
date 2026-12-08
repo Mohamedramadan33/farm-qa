@@ -53,14 +53,11 @@ export const DETECTION_CONFIG: DetectionConfig = {
 
 export const TREE_CLASSES: TreeClassName[] = DETECTION_CONFIG.classes;
 
-// In-memory Bearer token only (never persisted to localStorage or sessionStorage)
-let inMemoryDetectionToken: string | null = null;
-
-export function setDetectionAuthToken(token: string | null): void {
-  inMemoryDetectionToken = token ? token.trim() : null;
-}
+// The auditor session is held in an HttpOnly cookie, so the browser attaches it
+// to every same-origin request automatically. Mutations only need the request
+// header the server checks to block cross-site form posts.
+export const CSRF_HEADER = 'x-fq-request';
 
 export function getDetectionAuthHeaders(): Record<string, string> {
-  if (!inMemoryDetectionToken) return {};
-  return { Authorization: `Bearer ${inMemoryDetectionToken}` };
+  return { [CSRF_HEADER]: '1' };
 }

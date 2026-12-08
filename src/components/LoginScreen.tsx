@@ -1,24 +1,29 @@
 import React, { useState } from 'react';
 import { KeyRound, LogIn, ShieldCheck } from 'lucide-react';
 import { DEFAULT_PASSWORD, resolveUser } from '../lib/workDivider';
-import { TEAM, TEAM_KEYS, type TeamMemberKey, type UserSession } from '../types/qa';
+import { apiJson } from '../lib/apiClient';
+import { TEAM, TEAM_KEYS, type UserSession } from '../types/qa';
 
 interface LoginScreenProps {
-  passwords: Record<string, string>;
   onLoginSuccess: (session: UserSession) => void;
-  onPasswordChanged: (key: TeamMemberKey, newPassword: string) => void;
   pendingForcedUser: UserSession | null;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({
-  passwords,
-  onLoginSuccess,
-  onPasswordChanged,
-  pendingForcedUser,
-}) => {
-  const [ident, setIdent] = useState('mohamed@ebda.earth');
+interface LoginResponse {
+  ok: true;
+  user: {
+    key: UserSession['key'];
+    name: string;
+    email: string;
+    mustChangePassword: boolean;
+  };
+}
+
+export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess, pendingForcedUser }) => {
+  const [ident, setIdent] = useState(TEAM.mohamed.email);
   const [password, setPassword] = useState(DEFAULT_PASSWORD);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
   // Forced password change state
   const [oldPw, setOldPw] = useState(DEFAULT_PASSWORD);
@@ -26,38 +31,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [newPw2, setNewPw2] = useState('');
   const [chgError, setChgError] = useState('');
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const key = resolveUser(ident);
-    if (!key) {
+    if (!resolveUser(ident)) {
       setError('المستخدم مش موجود في الفريق (استخدم حساب أحد أعضاء فريق EBDA)');
       return;
     }
-    const savedPw = passwords[key] ?? DEFAULT_PASSWORD;
-    if (password !== savedPw) {
-      setError('الباسورد غلط');
-      return;
+    setBusy(true);
+    try {
+      const data = await apiJson<LoginResponse>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ ident, password }),
+      });
+      onLoginSuccess({
+        key: data.user.key,
+        name: data.user.name,
+        email: data.user.email,
+        mustChangePassword: data.user.mustChangePassword,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر تسجيل الدخول.');
+    } finally {
+      setBusy(false);
     }
-    const member = TEAM[key];
-    onLoginSuccess({
-      key,
-      name: member.name,
-      email: member.email,
-      mustChangePassword: savedPw === DEFAULT_PASSWORD,
-    });
   };
 
-  const handleForcedChangeSubmit = (e: React.FormEvent) => {
+  const handleForcedChangeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingForcedUser) return;
     setChgError('');
-
-    const savedPw = passwords[pendingForcedUser.key] ?? DEFAULT_PASSWORD;
-    if (oldPw !== savedPw) {
-      setChgError('الباسورد الحالي غلط.');
-      return;
-    }
     if (newPw.length < 6) {
       setChgError('الباسورد الجديد لازم يكون 6 حروف أو أرقام على الأقل.');
       return;
@@ -70,8 +73,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setChgError('الباسوردين مش متطابقين.');
       return;
     }
-
-    onPasswordChanged(pendingForcedUser.key, newPw);
+    setBusy(true);
+    try {
+      await apiJson('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: oldPw, newPassword: newPw }),
+      });
+      onLoginSuccess({ ...pendingForcedUser, mustChangePassword: false });
+    } catch (err) {
+      setChgError(err instanceof Error ? err.message : 'تعذّر تغيير كلمة المرور.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (pendingForcedUser && pendingForcedUser.mustChangePassword) {
@@ -101,7 +114,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 required
               />
             </div>
-
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 الباسورد الجديد (6 خانات على الأقل)
@@ -115,7 +127,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 required
               />
             </div>
-
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 تأكيد الباسورد الجديد
@@ -138,7 +149,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+              disabled={busy}
+              className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
             >
               غيّر الباسورد والمتابعة
             </button>
@@ -172,7 +184,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               type="text"
               value={ident}
               onChange={(e) => setIdent(e.target.value)}
-              placeholder="mohamed@ebda.earth"
+              placeholder={TEAM.mohamed.email}
               className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600"
               required
             />
@@ -186,7 +198,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="000000"
+              placeholder="••••••"
               className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 font-mono-num"
               required
             />
@@ -200,17 +212,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           <button
             type="submit"
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+            disabled={busy}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
           >
             <LogIn className="w-4 h-4" />
-            <span>Login</span>
+            <span>{busy ? 'Signing in…' : 'Login'}</span>
           </button>
         </form>
 
         <div className="mt-6 pt-5 border-t border-slate-200">
           <div className="text-xs font-medium text-slate-500 mb-2.5">
             حسابات فريق المراجعة (كلمة المرور الافتراضية:{' '}
-            <span className="font-mono-num text-slate-700">000000</span>):
+            <span className="font-mono-num text-slate-700">000000</span> — تُغيَّر عند أول دخول):
           </div>
           <div className="grid grid-cols-2 gap-2">
             {TEAM_KEYS.map((k) => {
@@ -222,7 +235,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   type="button"
                   onClick={() => {
                     setIdent(m.email);
-                    setPassword(passwords[k] ?? DEFAULT_PASSWORD);
                     setError('');
                   }}
                   className={`text-left px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
