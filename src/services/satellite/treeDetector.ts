@@ -51,6 +51,23 @@ export interface ModelStatusInfo {
   onnxReady: boolean;
   onnxUrl: string | null;
   backendYoloReady: boolean;
+  /** Class names the ONNX weights were trained on, when the server knows them. */
+  onnxClasses?: string[] | null;
+  /** False when the weights' classes do not match the tree classes this app counts. */
+  onnxClassesOk?: boolean;
+  /** Server-authored Arabic reason when the shipped weights are not a tree model. */
+  yoloWeightsNotice?: string | null;
+}
+
+/**
+ * The learned tier may only run when its weights are trained on the same three
+ * tree classes this app counts. A foreign checkpoint (say person/vehicle/fire)
+ * would otherwise be forced into classId 0 and injected as orchard trees, which
+ * is worse than having no learned tier at all.
+ */
+export function isOnnxModelUsable(status: ModelStatusInfo): boolean {
+  if (!status.onnxReady) return false;
+  return status.onnxClassesOk !== false;
 }
 
 export interface MorphologicalFallbackStats {
@@ -504,6 +521,9 @@ export async function getModelStatus(): Promise<ModelStatusInfo> {
         onnxReady: Boolean(data.onnxReady),
         onnxUrl: data.onnxUrl || null,
         backendYoloReady: Boolean(data.backendYoloReady),
+        onnxClasses: Array.isArray(data.onnxClasses) ? data.onnxClasses : null,
+        onnxClassesOk: data.onnxClassesOk !== false,
+        yoloWeightsNotice: data.yoloWeightsNotice || null,
       };
       return cachedModelStatus;
     }
@@ -1299,11 +1319,11 @@ export async function detectTreesHybrid(params: {
   let yoloEngineLabel = '';
   let yoloRan = false;
 
-  if (slices.length > 0 && (modelStatus.onnxReady || modelStatus.backendYoloReady)) {
+  if (slices.length > 0 && ((modelStatus.onnxReady && isOnnxModelUsable(modelStatus)) || modelStatus.backendYoloReady)) {
     const yoloSlices = slices;
     let rawYoloCands: RawCandidate[] = [];
 
-    if (modelStatus.onnxReady && modelStatus.onnxUrl) {
+    if (modelStatus.onnxReady && modelStatus.onnxUrl && isOnnxModelUsable(modelStatus)) {
       const session = await getOnnxSession(modelStatus.onnxUrl);
       if (session) {
         for (let i = 0; i < yoloSlices.length; i++) {
@@ -1444,6 +1464,7 @@ export async function detectTreesHybrid(params: {
   }
 
   if (!yoloRan) {
+    const classesMismatch = modelStatus.onnxReady && !isOnnxModelUsable(modelStatus);
     baseLibraries.push(
       summarizeLibraryResult({
         id: 'yolov8_onnx',
@@ -1452,7 +1473,10 @@ export async function detectTreesHybrid(params: {
         libraryBadge: 'onnxruntime-web',
         category: 'deep_learning',
         status: 'unavailable',
-        unavailableReason: 'أوزان best.onnx / خدمة FastAPI YOLO غير متوفرة حالياً',
+        unavailableReason: classesMismatch
+          ? `أوزان ONNX مدرّبة على فئات مختلفة (${(modelStatus.onnxClasses || []).join(', ') || 'غير معروفة'}) وليست فئات الأشجار — تم تعطيلها بدل حساب أشجار خاطئة.`
+          : modelStatus.yoloWeightsNotice ||
+            'أوزان best.onnx / خدمة FastAPI YOLO غير متوفرة حالياً',
         boxes: [],
         inwardBufferM,
         mpp,

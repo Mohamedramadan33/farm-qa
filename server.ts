@@ -136,6 +136,58 @@ function resolveConfinedModel(relCandidates: string[]): string | null {
   return null;
 }
 
+interface OnnxMeta {
+  classes?: string[];
+  imgsz?: number;
+  exportedAt?: string;
+  source?: string;
+}
+
+/** Sidecar written by scripts/export_onnx.py next to the exported weights. */
+function readOnnxMeta(): OnnxMeta | null {
+  const metaPath = resolveConfinedModel([
+    'public/models/best.onnx.meta.json',
+    'models/best.onnx.meta.json',
+  ]);
+  if (!metaPath) return null;
+  try {
+    return JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as OnnxMeta;
+  } catch {
+    return null;
+  }
+}
+
+function classesMatchTreeClasses(classes: string[] | null | undefined): boolean {
+  if (!Array.isArray(classes) || classes.length === 0) return false;
+  const wanted = TREE_CLASSES as readonly string[];
+  return classes.length === wanted.length && wanted.every((c) => classes.includes(c));
+}
+
+let cachedPtClasses: { classes: string[]; ok: boolean } | null = null;
+let ptClassesChecked = false;
+
+/** Read the class names out of models/best.pt once. */
+async function inspectPtClasses(
+  ptPath: string
+): Promise<{ classes: string[]; ok: boolean } | null> {
+  if (ptClassesChecked) return cachedPtClasses;
+  ptClassesChecked = true;
+  const script =
+    'import json,sys\nfrom ultralytics import YOLO\nm=YOLO(sys.argv[1])\nprint(json.dumps(list(m.names.values())))\n';
+  try {
+    const { stdout } = await execFileAsync('python3', ['-c', script, ptPath], {
+      timeout: 30000,
+      maxBuffer: 1024 * 1024,
+    });
+    const parsed = JSON.parse(String(stdout).trim().split('\n').pop() || '[]') as unknown;
+    const classes = Array.isArray(parsed) ? parsed.map(String) : [];
+    cachedPtClasses = { classes, ok: classesMatchTreeClasses(classes) };
+  } catch {
+    cachedPtClasses = null;
+  }
+  return cachedPtClasses;
+}
+
 let cachedPyYoloAvail: boolean | null = null;
 async function checkPythonYoloAvailable(): Promise<boolean> {
   if (cachedPyYoloAvail !== null) return cachedPyYoloAvail;
@@ -920,13 +972,35 @@ async function startServer() {
     const remoteUrl = (process.env.YOLO_INFER_URL || '').trim();
     const pyReady = ptPath ? await checkPythonYoloAvailable() : false;
 
+    const onnxMeta = onnxPath ? readOnnxMeta() : null;
+    const onnxClasses = onnxMeta?.classes ?? null;
+    // Fail closed: an ONNX file without a sidecar cannot be verified against the
+    // tree classes, so the learned tier stays off until it is exported properly.
+    const onnxClassesOk = Boolean(onnxPath) && classesMatchTreeClasses(onnxClasses);
+    const ptInfo = ptPath ? await inspectPtClasses(ptPath) : null;
+    const ptClassesOk = Boolean(ptInfo?.ok);
+
+    let yoloWeightsNotice: string | null = null;
+    if (onnxPath && !onnxClassesOk) {
+      yoloWeightsNotice = onnxClasses
+        ? `أوزان best.onnx مدرّبة على فئات (${onnxClasses.join(', ')}) وليست فئات الأشجار — تم تعطيلها بدل حساب أشجار خاطئة.`
+        : 'ملف best.onnx موجود بدون بيانات الفئات، فلا يمكن التأكد أنه نموذج أشجار — شغّل scripts/export_onnx.py لتصديره مع البيانات.';
+    } else if (!onnxPath && ptPath && ptInfo && !ptClassesOk) {
+      yoloWeightsNotice = `أوزان best.pt مدرّبة على فئات (${ptInfo.classes.join(', ')}) وليست فئات الأشجار — لن يُستخدم النموذج في العدّ.`;
+    }
+
     res.json({
       ok: true,
       geminiReady,
       onnxReady: Boolean(onnxPath),
       onnxUrl: onnxPath ? '/models/best.onnx' : null,
+      onnxClasses,
+      onnxClassesOk,
       ptReady: Boolean(ptPath),
-      backendYoloReady: Boolean(remoteUrl || pyReady),
+      ptClasses: ptInfo?.classes ?? null,
+      ptClassesOk,
+      backendYoloReady: Boolean(remoteUrl) || (pyReady && ptClassesOk),
+      yoloWeightsNotice,
       classes: TREE_CLASSES,
       config: detectionConfig,
     });
