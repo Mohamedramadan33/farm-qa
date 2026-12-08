@@ -1,0 +1,167 @@
+{
+  "base": "http://127.0.0.1:3100",
+  "highRes": false,
+  "conf": 0.55,
+  "at": "2026-12-08T14:46:32.991Z",
+  "results": [
+    {
+      "farm": "FAY-1042",
+      "ms": 2991,
+      "tier": "morphological",
+      "engine": "Multi-Library Consensus (4 engines · Geo-DBSCAN)",
+      "aiCount": 0,
+      "aiLow": 0,
+      "aiHigh": 0,
+      "interior": 0,
+      "boxes": 0,
+      "zoom": 20,
+      "mpp": 0.13,
+      "canvas": "1112x1144",
+      "tiles": 9,
+      "tileSize": 512,
+      "overlap": 0.3,
+      "vegPct": 0.3,
+      "crownM": null,
+      "engineerCount": 128,
+      "libraries": [
+        {
+          "id": "turf_consensus_ensemble",
+          "status": "ran",
+          "count": 0
+        },
+        {
+          "id": "gemini_vision",
+          "status": "unavailable",
+          "count": 0
+        },
+        {
+          "id": "yolov8_onnx",
+          "status": "unavailable",
+          "count": 0
+        },
+        {
+          "id": "morphological_watershed",
+          "status": "ran",
+          "count": 0
+        },
+        {
+          "id": "multiscale_dog",
+          "status": "ran",
+          "count": 0
+        },
+        {
+          "id": "shadow_texture_pair",
+          "status": "ran",
+          "count": 0
+        }
+      ],
+      "visionNotice": "GEMINI_API_KEY غير مفعّل في الخادم — تم تشغيل محركات التحليل المكاني والبصري والمقارنة بين المكتبات."
+    },
+    {
+      "farm": "ISM-2015",
+      "ms": 3635,
+      "tier": "morphological",
+      "engine": "Multi-Library Consensus (4 engines · Geo-DBSCAN)",
+      "aiCount": 5,
+      "aiLow": 3,
+      "aiHigh": 7,
+      "interior": 3,
+      "boxes": 5,
+      "zoom": 20,
+      "mpp": 0.129,
+      "canvas": "1283x1321",
+      "tiles": 16,
+      "tileSize": 512,
+      "overlap": 0.3,
+      "vegPct": 16.4,
+      "crownM": 2.06,
+      "engineerCount": 320,
+      "libraries": [
+        {
+          "id": "turf_consensus_ensemble",
+          "status": "ran",
+          "count": 5
+        },
+        {
+          "id": "gemini_vision",
+          "status": "unavailable",
+          "count": 0
+        },
+        {
+          "id": "yolov8_onnx",
+          "status": "unavailable",
+          "count": 0
+        },
+        {
+          "id": "morphological_watershed",
+          "status": "ran",
+          "count": 0
+        },
+        {
+          "id": "multiscale_dog",
+          "status": "ran",
+          "count": 0
+        },
+        {
+          "id": "shadow_texture_pair",
+          "status": "ran",
+          "count": 7
+        }
+      ],
+      "visionNotice": "GEMINI_API_KEY غير مفعّل في الخادم — تم تشغيل محركات التحليل المكاني والبصري والمقارنة بين المكتبات."
+    },
+    {
+      "farm": "BEH-4022",
+      "ms": 3606,
+      "tier": "morphological",
+      "engine": "Multi-Library Consensus (4 engines · Geo-DBSCAN)",
+      "aiCount": 44,
+      "aiLow": 41,
+      "aiHigh": 47,
+      "interior": 28,
+      "boxes": 44,
+      "zoom": 20,
+      "mpp": 0.128,
+      "canvas": "1164x1206",
+      "tiles": 9,
+      "tileSize": 512,
+      "overlap": 0.3,
+      "vegPct": 7.9,
+      "crownM": 2.57,
+      "engineerCount": 95,
+      "libraries": [
+        {
+          "id": "turf_consensus_ensemble",
+          "status": "ran",
+          "count": 44
+        },
+        {
+          "id": "gemini_vision",
+          "status": "unavailable",
+          "count": 0
+        },
+        {
+          "id": "yolov8_onnx",
+          "status": "unavailable",
+          "count": 0
+        },
+        {
+          "id": "morphological_watershed",
+          "status": "ran",
+          "count": 0
+        },
+        {
+          "id": "multiscale_dog",
+          "status": "ran",
+          "count": 19
+        },
+        {
+          "id": "shadow_texture_pair",
+          "status": "ran",
+          "count": 41
+        }
+      ],
+      "visionNotice": "GEMINI_API_KEY غير مفعّل في الخادم — تم تشغيل محركات التحليل المكاني والبصري والمقارنة بين المكتبات."
+    }
+  ]
+}
