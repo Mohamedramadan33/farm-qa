@@ -12,6 +12,8 @@ A full-stack React + TypeScript + Express web application for agricultural Parti
 
 ## Development & Configuration
 
+Requires Node 22.5+ (the server uses the built-in `node:sqlite` module).
+
 Copy `.env.example` to `.env` to connect live KoboToolbox and Airtable credentials:
 
 ```bash
@@ -19,4 +21,54 @@ npm install
 npm run dev
 ```
 
-The application runs on `http://0.0.0.0:3000`.
+The application runs on `http://0.0.0.0:3000`. `.env` is read by the server at boot (no extra dependency).
+
+Set `KOBO_ASSET_UID` in `.env` to your own project's asset UID; there is no default in the code.
+Without `KOBO_TOKEN` the app runs on the bundled seed submissions.
+
+## Authentication
+
+- Sign-in is verified **on the server**. Passwords are stored as scrypt hashes in the local
+  SQLite database; the browser never holds a password or a password map.
+- The four team accounts are created on first boot on the shared default password `000000` with
+  a forced change on first sign-in. Names and emails in `src/types/qa.ts` are placeholders
+  (`mohamed@example.org` etc.) — change them for your own deployment.
+- A session is a signed token in an `HttpOnly`, `SameSite=Lax` cookie, valid for 12 hours.
+  Set `SESSION_SECRET` in production; otherwise a secret is generated once into
+  `.data/session-secret` and reused across restarts.
+- Every `/api` data route requires a session. Mutations must send `application/json` plus the
+  `x-fq-request: 1` header (the UI's `apiFetch` does this). `DETECTION_API_KEY` remains available
+  for machine callers that send `X-API-Key`.
+- `GET /api/audit-log` lists who signed in, saved a review, reassigned farms, or synced Kobo.
+
+## Persistence
+
+Reviews, field decisions, work assignments, Kobo validation statuses, users and sessions live in
+SQLite at `.data/farm-qa.sqlite` (override with `FARM_QA_DB_PATH`). The database runs in WAL mode
+with a 5s busy timeout, so a restart no longer wipes the day and two auditors can save at the
+same time. `.data/` is gitignored.
+
+## Tests
+
+```bash
+npm test                                   # all TypeScript tests (node:test via tsx)
+npm run lint                               # tsc --noEmit
+npm run build                              # tsc -b && vite build
+python3 -m unittest tests.test_pipeline    # Python pipeline tests
+```
+
+### Measuring tree counts
+
+`scripts/measure-tree-count.ts` runs the real detection pipeline headless against a
+running server, so a count can be attributed to the tier that produced it instead of
+being guessed at. It needs `@napi-rs/canvas` (a browser-free canvas) installed
+locally, not as a dependency:
+
+```bash
+npm install --no-save @napi-rs/canvas
+NODE_ENV=production PORT=3100 npx tsx server.ts &
+npx tsx scripts/measure-tree-count.ts --base http://127.0.0.1:3100 --farms FAY-1042,BEH-4022
+```
+
+`scripts/ui-screenshots.mjs` does the same for the UI (needs `playwright` and
+`npx playwright install chromium`).

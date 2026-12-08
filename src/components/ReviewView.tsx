@@ -45,9 +45,11 @@ import {
 } from '../lib/farmQaCore';
 import { checkRules, type PgsRuleTableRow } from '../lib/pgsRules';
 import { resolveMediaUrl } from '../utils/mediaAssets';
+import { apiFetch } from '../lib/apiClient';
 import {
   FORM_STATUS_CHOICES,
   ITEM_DECISIONS,
+  ITEM_DECISION_LABELS,
   STATUS_APPROVED,
   STATUS_CONDITIONAL,
   STATUS_PENDING,
@@ -182,7 +184,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const svgOverlayRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
-    fetch('/api/dataset/feedback/stats')
+    apiFetch('/api/dataset/feedback/stats')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { ok?: boolean; queuedTiles?: number } | null) => {
         if (d?.ok && typeof d.queuedTiles === 'number') {
@@ -951,7 +953,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         imageBase64: t.dataUrl,
         annotations: t.annotations,
       }));
-      const resp = await fetch('/api/dataset/feedback', {
+      const resp = await apiFetch('/api/dataset/feedback', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1171,8 +1173,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       ) : (
         <div className="space-y-6">
           {/* Top Split: Satellite Boundary Verdict + Annotated Satellite Imagery */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 flex flex-col space-y-4">
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                   <div>
@@ -1640,36 +1642,46 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   )}
 
                   {/* Crisp RTL HTML/CSS Arabic & Numeric Telemetry HUD (zero canvas glyph boxes) */}
+                  {/* Each stat is its own flex unit with dir="ltr" on the numbers so the
+                      bidi algorithm cannot reorder "0 (0.0%)" into "(0.0%) 0". */}
                   <div
                     dir="rtl"
                     className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900 text-slate-100 text-[11px] border border-slate-800"
                   >
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="font-semibold text-emerald-300">
-                        إجمالي الأشجار:{' '}
-                        <strong className="font-mono-num text-white">{totalBoxesCount}</strong>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+                        <span>إجمالي الأشجار</span>
+                        <strong className="font-mono-num text-white" dir="ltr">
+                          {totalBoxesCount}
+                        </strong>
                       </span>
-                      <span className="text-slate-600">|</span>
-                      <span className="text-slate-300">
-                        سليمة:{' '}
-                        <strong className="font-mono-num text-emerald-400">
+                      <span className="w-px h-3.5 bg-slate-700" aria-hidden="true" />
+                      <span className="inline-flex items-baseline gap-1.5">
+                        <span className="text-slate-300">سليمة</span>
+                        <strong className="font-mono-num text-emerald-400" dir="ltr">
                           {healthCounts.healthy}
-                        </strong>{' '}
-                        <span className="font-mono-num text-slate-400">({healthyPct}%)</span>
+                        </strong>
+                        <span className="font-mono-num text-[10px] text-slate-400" dir="ltr">
+                          ({healthyPct}%)
+                        </span>
                       </span>
-                      <span className="text-slate-300">
-                        مجهدة:{' '}
-                        <strong className="font-mono-num text-amber-400">
+                      <span className="inline-flex items-baseline gap-1.5">
+                        <span className="text-slate-300">مجهدة</span>
+                        <strong className="font-mono-num text-amber-400" dir="ltr">
                           {healthCounts.stressed}
-                        </strong>{' '}
-                        <span className="font-mono-num text-slate-400">({stressedPct}%)</span>
+                        </strong>
+                        <span className="font-mono-num text-[10px] text-slate-400" dir="ltr">
+                          ({stressedPct}%)
+                        </span>
                       </span>
-                      <span className="text-slate-300">
-                        تالفة:{' '}
-                        <strong className="font-mono-num text-red-400">
+                      <span className="inline-flex items-baseline gap-1.5">
+                        <span className="text-slate-300">تالفة</span>
+                        <strong className="font-mono-num text-red-400" dir="ltr">
                           {healthCounts.dead}
-                        </strong>{' '}
-                        <span className="font-mono-num text-slate-400">({deadPct}%)</span>
+                        </strong>
+                        <span className="font-mono-num text-[10px] text-slate-400" dir="ltr">
+                          ({deadPct}%)
+                        </span>
                       </span>
                     </div>
 
@@ -2570,7 +2582,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                                   active ? activeStyle : 'text-slate-600 hover:text-slate-900'
                                 }`}
                               >
-                                {dec}
+                                {ITEM_DECISION_LABELS[dec]}
                               </button>
                             );
                           })}
@@ -2668,7 +2680,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                         >
                           {ITEM_DECISIONS.map((d) => (
                             <option key={d} value={d}>
-                              {d}
+                              {ITEM_DECISION_LABELS[d]}
                             </option>
                           ))}
                         </select>

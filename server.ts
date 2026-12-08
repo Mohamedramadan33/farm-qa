@@ -1,3 +1,4 @@
+import './src/server/env.ts';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,6 +10,32 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { SEED_LABELS, SEED_SUBMISSIONS } from './src/server/seedSubmissions.ts';
+import {
+  authenticate,
+  changePassword,
+  clearSessionCookie,
+  login,
+  logout,
+  requireAuth,
+  seedTeamUsers,
+  setSessionCookie,
+  type AuthenticatedUser,
+} from './src/server/auth.ts';
+import {
+  DB_PATH,
+  countAssignments,
+  getValidationStatuses,
+  listAssignments,
+  listAuditLog,
+  listFieldReviews,
+  listMasterReviews,
+  logAudit,
+  saveFieldReviews,
+  saveMasterReview,
+  setAssignment,
+  setAssignmentsBulk,
+  setValidationStatus,
+} from './src/server/store.ts';
 import { divideWorkFairly, type UnvalidatedFarmItem } from './src/lib/workDivider.ts';
 import {
   TEAM_KEYS,
@@ -28,12 +55,11 @@ const execFileAsync = promisify(execFile);
 
 const PORT = Number(process.env.PORT || 3000);
 const KOBO_SERVER = (process.env.KOBO_SERVER || 'https://kf.kobotoolbox.org').replace(/\/+$/, '');
-const KOBO_ASSET_UID = process.env.KOBO_ASSET_UID || 'aX4NJWgge6tooXjfSYXhrq';
+// No hard-coded asset UID: the Kobo asset is per-deployment and must come from
+// the environment, so the repo does not leak a real project identifier.
+const KOBO_ASSET_UID = (process.env.KOBO_ASSET_UID || '').trim();
 const ALLOWED_MEDIA_HOST = new URL(KOBO_SERVER).hostname;
 const MAX_MEDIA_BYTES = 15 * 1024 * 1024;
-const SESSION_SECRET =
-  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
-const SESSION_TTL_SEC = 12 * 3600;
 
 interface ServerDetectionConfig {
   version: string;
@@ -122,55 +148,20 @@ async function checkPythonYoloAvailable(): Promise<boolean> {
   return cachedPyYoloAvail;
 }
 
-function signDetectionToken(userKey: TeamMemberKey): string {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const payload = Buffer.from(
-    JSON.stringify({ sub: userKey, iat: nowSec, exp: nowSec + SESSION_TTL_SEC }),
-    'utf-8'
-  ).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-function verifyDetectionToken(token: string): boolean {
-  const parts = token.split('.');
-  if (parts.length !== 2) return false;
-  const [payloadB64, sigB64] = parts;
-  if (!payloadB64 || !sigB64) return false;
-
-  const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payloadB64)
-    .digest('base64url');
-  const a = Buffer.from(sigB64);
-  const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-
-  try {
-    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
-      sub?: string;
-      exp?: number;
-    };
-    if (!decoded.sub || !TEAM_KEYS.includes(decoded.sub as TeamMemberKey)) return false;
-    if (!decoded.exp || decoded.exp < Math.floor(Date.now() / 1000)) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
+/**
+ * Detection endpoints accept a real auditor session (cookie or Bearer token) or
+ * the optional machine key used by batch/CI callers.
+ */
 function requireDetectionAuth(
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
 ): void {
-  const authHeader = String(req.headers.authorization || '').trim();
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    if (token && verifyDetectionToken(token)) {
-      next();
-      return;
-    }
+  const user = authenticate(req);
+  if (user && !user.mustChange) {
+    res.locals.authUser = user;
+    next();
+    return;
   }
 
   const configuredKey = process.env.DETECTION_API_KEY?.trim();
@@ -186,7 +177,7 @@ function requireDetectionAuth(
 
   res.status(401).json({
     ok: false,
-    error: 'Authentication required (valid Bearer session token or X-API-Key).',
+    error: 'Authentication required (auditor session or X-API-Key).',
   });
 }
 
@@ -375,23 +366,27 @@ function nowStr(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-// In-memory store backing Kobo validation statuses, reviews, assignments, and tile LRU cache
-const localValidationStatuses = new Map<string, { uid: string; label: string }>();
-const masterReviews = new Map<string, MasterReviewRecord>();
-const fieldReviews = new Map<string, FieldDecisionRow[]>();
-const assignments = new Map<string, AssignmentRecord>();
-
-SEED_SUBMISSIONS.forEach((sub, idx) => {
-  const subId = String(sub._id);
-  const member = TEAM_KEYS[idx % TEAM_KEYS.length];
-  const atHouse = sub.at_house as Record<string, string> | undefined;
-  assignments.set(subId, {
-    to: member,
-    by: 'auto',
-    at: nowStr(),
-    farmId: atHouse?.farm_id || subId,
+// Persistence lives in SQLite (.data/farm-qa.sqlite); only the tile LRU cache
+// and the live-Kobo cache stay in process memory.
+function seedInitialAssignments(): void {
+  if (countAssignments() > 0) return;
+  const entries: Array<[string, AssignmentRecord]> = [];
+  SEED_SUBMISSIONS.forEach((sub, idx) => {
+    const subId = String(sub._id);
+    const member = TEAM_KEYS[idx % TEAM_KEYS.length];
+    const atHouse = sub.at_house as Record<string, string> | undefined;
+    entries.push([
+      subId,
+      {
+        to: member,
+        by: 'auto',
+        at: nowStr(),
+        farmId: atHouse?.farm_id || subId,
+      },
+    ]);
   });
-});
+  setAssignmentsBulk(entries);
+}
 
 let cachedKobo: {
   ts: number;
@@ -407,6 +402,9 @@ async function fetchLiveKobo(): Promise<{ rows: RawKoboSubmission[]; labels: Lab
   const token = process.env.KOBO_TOKEN?.trim();
   if (!token) {
     throw new Error('KOBO_TOKEN_NOT_SET');
+  }
+  if (!KOBO_ASSET_UID) {
+    throw new Error('KOBO_ASSET_UID_NOT_SET');
   }
 
   const headers = { Authorization: `Token ${token}` };
@@ -488,7 +486,7 @@ async function getSubmissionsBundle(forceRefresh = false) {
 
   const seeded = SEED_SUBMISSIONS.map((s) => {
     const sid = String(s._id);
-    const localStatus = localValidationStatuses.get(sid);
+    const localStatus = getValidationStatuses()[sid];
     return localStatus ? { ...s, _validation_status: localStatus } : s;
   });
   return {
@@ -500,6 +498,9 @@ async function getSubmissionsBundle(forceRefresh = false) {
 }
 
 async function startServer() {
+  seedTeamUsers();
+  seedInitialAssignments();
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '25mb' }));
@@ -520,36 +521,94 @@ async function startServer() {
     message: { ok: false, error: 'Too many dataset feedback uploads; please wait a moment.' },
   });
 
-  // 0. Session Token Issuance for Authenticated Auditor Detection Calls
-  app.post('/api/auth/session', (req, res) => {
-    const { userKey } = (req.body || {}) as { userKey?: unknown };
-    if (typeof userKey !== 'string' || !TEAM_KEYS.includes(userKey as TeamMemberKey)) {
-      res.status(400).json({ ok: false, error: 'Valid team member userKey is required.' });
-      return;
-    }
-    const token = signDetectionToken(userKey as TeamMemberKey);
-    res.json({ ok: true, token, expiresInSec: SESSION_TTL_SEC });
+  const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { ok: false, error: 'Too many sign-in attempts; try again in a few minutes.' },
   });
 
-  // 1. Kobo Submissions & Survey Labels
-  app.get('/api/kobo/submissions', async (req, res) => {
+  // 0. Authentication: real server-side sessions. There is no route that mints
+  // a token from a user key alone; a password is always required.
+  app.post('/api/auth/login', loginLimiter, (req, res) => {
+    const { ident, password } = (req.body || {}) as { ident?: unknown; password?: unknown };
+    const outcome = login(ident, password, req.headers['user-agent']);
+    if (!outcome.ok) {
+      logAudit({ action: 'login_failed', target: String(ident || '').slice(0, 120) });
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+    setSessionCookie(res, outcome.result.token);
+    logAudit({ userKey: outcome.result.user.key, action: 'login', target: outcome.result.user.key });
+    res.json(outcome.result);
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = authenticate(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Not signed in.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      user: {
+        key: user.key,
+        name: user.name,
+        email: user.email,
+        mustChangePassword: user.mustChange,
+      },
+    });
+  });
+
+  app.post('/api/auth/change-password', loginLimiter, (req, res) => {
+    const user = authenticate(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Not signed in.' });
+      return;
+    }
+    const { currentPassword, newPassword } = (req.body || {}) as {
+      currentPassword?: unknown;
+      newPassword?: unknown;
+    };
+    const outcome = changePassword(user, currentPassword, newPassword);
+    if (!outcome.ok) {
+      logAudit({ userKey: user.key, action: 'password_change_failed' });
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+    logAudit({ userKey: user.key, action: 'password_changed' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const user = authenticate(req);
+    if (user) {
+      logout(user.sessionId);
+      logAudit({ userKey: user.key, action: 'logout' });
+    }
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  // 1. Kobo Submissions & Survey Labels (authenticated auditors only)
+  app.get('/api/kobo/submissions', requireAuth, async (req, res) => {
     try {
       const refresh = req.query.refresh === '1';
       const bundle = await getSubmissionsBundle(refresh);
 
-      let nextIdx = assignments.size;
+      const known = listAssignments();
+      let nextIdx = Object.keys(known).length;
+      const fresh: Array<[string, AssignmentRecord]> = [];
       for (const r of bundle.rows) {
         const subId = String(r._id ?? '');
-        if (subId && !assignments.has(subId)) {
+        if (subId && !known[subId]) {
           const member = TEAM_KEYS[nextIdx % TEAM_KEYS.length];
           nextIdx++;
-          assignments.set(subId, {
-            to: member,
-            by: 'auto',
-            at: nowStr(),
-          });
+          fresh.push([subId, { to: member, by: 'auto', at: nowStr() }]);
         }
       }
+      setAssignmentsBulk(fresh);
 
       res.json({
         rows: bundle.rows,
@@ -563,7 +622,7 @@ async function startServer() {
   });
 
   // 2. Kobo Media Proxy (Images & Videos)
-  app.get('/api/kobo/media', async (req, res) => {
+  app.get('/api/kobo/media', requireAuth, async (req, res) => {
     const rawUrl = String(req.query.url || '').trim();
     if (!rawUrl || !isAllowedMediaUrl(rawUrl)) {
       res.status(400).json({ error: 'Media URL must point to the configured Kobo server' });
@@ -605,7 +664,7 @@ async function startServer() {
   });
 
   // 3. Kobo Validation Status Update
-  app.patch('/api/kobo/validation-status', async (req, res) => {
+  app.patch('/api/kobo/validation-status', requireAuth, async (req, res) => {
     const { submissionId, statusCode } = req.body as {
       submissionId?: string;
       statusCode?: string;
@@ -620,14 +679,30 @@ async function startServer() {
       validation_status_not_approved: 'Not Approved',
       validation_status_on_hold: 'On Hold',
     };
-    localValidationStatuses.set(String(submissionId), {
-      uid: statusCode,
-      label: labelMap[statusCode] || statusCode,
+    if (!labelMap[statusCode]) {
+      res.status(400).json({ ok: false, error: 'Unknown validation status code' });
+      return;
+    }
+    const actor = (res.locals.authUser as AuthenticatedUser | undefined)?.key;
+    setValidationStatus(
+      String(submissionId),
+      { uid: statusCode, label: labelMap[statusCode] },
+      actor
+    );
+    logAudit({
+      userKey: actor,
+      action: 'validation_status',
+      target: String(submissionId),
+      detail: statusCode,
     });
 
     const token = process.env.KOBO_TOKEN?.trim();
     if (!token) {
       res.json({ ok: true, syncedMode: 'session' });
+      return;
+    }
+    if (!KOBO_ASSET_UID) {
+      res.json({ ok: false, syncedMode: 'kobo', error: 'KOBO_ASSET_UID is not configured.' });
       return;
     }
 
@@ -701,7 +776,7 @@ async function startServer() {
     }
   }
 
-  app.get('/api/satellite/tile/:provider/:z/:x/:y', async (req, res) => {
+  app.get('/api/satellite/tile/:provider/:z/:x/:y', requireAuth, async (req, res) => {
     const { provider, z, x, y } = req.params;
     const zn = Number(z);
     const xn = Number(x);
@@ -748,7 +823,7 @@ async function startServer() {
   });
 
   // 5. Satellite Capture Date (ArcGIS SRC_DATE2) & Recent Sentinel-2 STAC Metadata
-  app.get('/api/satellite/metadata', async (req, res) => {
+  app.get('/api/satellite/metadata', requireAuth, async (req, res) => {
     const lon = Number(req.query.lon);
     const lat = Number(req.query.lat);
     const useNdvi = req.query.useNdvi === '1' || req.query.useNdvi === 'true';
@@ -838,7 +913,7 @@ async function startServer() {
   });
 
   // 5b. Satellite AI Model Status & ONNX Serving
-  app.get('/api/satellite/model-status', async (_req, res) => {
+  app.get('/api/satellite/model-status', requireAuth, async (_req, res) => {
     const geminiReady = Boolean(process.env.GEMINI_API_KEY?.trim());
     const onnxPath = resolveConfinedModel(['public/models/best.onnx', 'models/best.onnx']);
     const ptPath = resolveConfinedModel(['models/best.pt', 'best.pt']);
@@ -857,7 +932,7 @@ async function startServer() {
     });
   });
 
-  app.get('/models/best.onnx', (_req, res) => {
+  app.get('/models/best.onnx', requireAuth, (_req, res) => {
     const onnxPath = resolveConfinedModel(['public/models/best.onnx', 'models/best.onnx']);
     if (!onnxPath) {
       res.status(404).json({ error: 'ONNX model weights not exported yet' });
@@ -1670,7 +1745,7 @@ async function startServer() {
   });
 
   // 5e. Active-Learning Feedback Queue (Auditor-Corrected Raw Tiles + YOLO Labels)
-  app.get('/api/dataset/feedback/stats', (_req, res) => {
+  app.get('/api/dataset/feedback/stats', requireAuth, (_req, res) => {
     try {
       const imgDir = path.resolve(FEEDBACK_ROOT, 'images');
       if (!imgDir.startsWith(FEEDBACK_ROOT + path.sep) || !fs.existsSync(imgDir)) {
@@ -1799,7 +1874,7 @@ async function startServer() {
   });
 
   // 6. Team Assignments & Work Distribution Pipeline
-  app.get('/api/team/assignments', async (_req, res) => {
+  app.get('/api/team/assignments', requireAuth, async (_req, res) => {
     const apiKey = process.env.AIRTABLE_API_KEY?.trim();
     const baseId = process.env.AIRTABLE_BASE_ID?.trim();
     const tableName = process.env.AIRTABLE_TABLE_NAME?.trim();
@@ -1822,7 +1897,7 @@ async function startServer() {
             const subId = String(fields.submission_id || fields.sub_id || '').trim();
             const toKey = String(fields.assigned_to || '').trim().toLowerCase() as TeamMemberKey;
             if (subId && TEAM_KEYS.includes(toKey)) {
-              assignments.set(subId, {
+              setAssignment(subId, {
                 to: toKey,
                 by: String(fields.assigned_by || 'airtable'),
                 at: String(fields.Reviewed_At || nowStr()),
@@ -1836,10 +1911,10 @@ async function startServer() {
       }
     }
 
-    res.json({ assignments: Object.fromEntries(assignments.entries()) });
+    res.json({ assignments: listAssignments() });
   });
 
-  app.post('/api/team/reassign', (req, res) => {
+  app.post('/api/team/reassign', requireAuth, (req, res) => {
     const { subIds, target, by, farmIds } = req.body as {
       subIds?: string[];
       target?: TeamMemberKey;
@@ -1851,22 +1926,31 @@ async function startServer() {
       return;
     }
     const ts = nowStr();
-    for (const sid of subIds) {
-      assignments.set(String(sid), {
+    const actor = (res.locals.authUser as AuthenticatedUser | undefined)?.key ?? 'unknown';
+    const entries: Array<[string, AssignmentRecord]> = subIds.map((sid) => [
+      String(sid),
+      {
         to: target,
-        by: by || 'manual',
+        by: by || `manual:${actor}`,
         at: ts,
         farmId: farmIds?.[sid],
-      });
-    }
+      },
+    ]);
+    setAssignmentsBulk(entries);
+    logAudit({
+      userKey: actor,
+      action: 'reassign',
+      target: target,
+      detail: `${subIds.length} submission(s)`,
+    });
     res.json({
       ok: true,
       count: subIds.length,
-      assignments: Object.fromEntries(assignments.entries()),
+      assignments: listAssignments(),
     });
   });
 
-  app.post('/api/team/redistribute', (req, res) => {
+  app.post('/api/team/redistribute', requireAuth, (req, res) => {
     const { subIds, by, farmIds } = req.body as {
       subIds?: string[];
       by?: string;
@@ -1883,24 +1967,35 @@ async function startServer() {
       islam: 0,
     };
     const ts = nowStr();
+    const actor = (res.locals.authUser as AuthenticatedUser | undefined)?.key ?? 'unknown';
+    const entries: Array<[string, AssignmentRecord]> = [];
     subIds.forEach((sid, idx) => {
       const target = TEAM_KEYS[idx % TEAM_KEYS.length];
       counts[target]++;
-      assignments.set(String(sid), {
-        to: target,
-        by: by || 'redistribute',
-        at: ts,
-        farmId: farmIds?.[sid],
-      });
+      entries.push([
+        String(sid),
+        {
+          to: target,
+          by: by || `redistribute:${actor}`,
+          at: ts,
+          farmId: farmIds?.[sid],
+        },
+      ]);
+    });
+    setAssignmentsBulk(entries);
+    logAudit({
+      userKey: actor,
+      action: 'redistribute',
+      detail: `${subIds.length} submission(s)`,
     });
     res.json({
       ok: true,
       counts,
-      assignments: Object.fromEntries(assignments.entries()),
+      assignments: listAssignments(),
     });
   });
 
-  app.post('/api/team/divide-work', (req, res) => {
+  app.post('/api/team/divide-work', requireAuth, (req, res) => {
     const { items, by } = req.body as {
       items?: UnvalidatedFarmItem[];
       by?: string;
@@ -1908,34 +2003,50 @@ async function startServer() {
     const unvalidated = Array.isArray(items) ? items : [];
     const result = divideWorkFairly(unvalidated, TEAM_KEYS, 1.4);
     const ts = nowStr();
+    const actor = (res.locals.authUser as AuthenticatedUser | undefined)?.key ?? 'unknown';
+    const entries: Array<[string, AssignmentRecord]> = [];
 
     for (const worker of TEAM_KEYS) {
       for (const f of result.workerFarms[worker]) {
-        assignments.set(String(f.subId), {
-          to: worker,
-          by: by || 'pipeline',
-          at: ts,
-          farmId: f.farmCode,
-        });
+        entries.push([
+          String(f.subId),
+          {
+            to: worker,
+            by: by || `pipeline:${actor}`,
+            at: ts,
+            farmId: f.farmCode,
+          },
+        ]);
       }
     }
+    setAssignmentsBulk(entries);
+    logAudit({
+      userKey: actor,
+      action: 'divide_work',
+      detail: `${entries.length} farm(s)`,
+    });
 
     res.json({
       ok: true,
       logs: result.logs,
-      assignments: Object.fromEntries(assignments.entries()),
+      assignments: listAssignments(),
     });
   });
 
   // 7. Reviews Storage (Master + Field-level)
-  app.get('/api/reviews', (_req, res) => {
+  app.get('/api/reviews', requireAuth, (_req, res) => {
     res.json({
-      master: Object.fromEntries(masterReviews.entries()),
-      fields: Object.fromEntries(fieldReviews.entries()),
+      master: listMasterReviews(),
+      fields: listFieldReviews(),
     });
   });
 
-  app.post('/api/reviews/save', (req, res) => {
+  app.get('/api/audit-log', requireAuth, (req, res) => {
+    const limit = Number(req.query.limit || 100);
+    res.json({ ok: true, entries: listAuditLog(Number.isFinite(limit) ? limit : 100) });
+  });
+
+  app.post('/api/reviews/save', requireAuth, (req, res) => {
     const { master, fields } = req.body as {
       master?: MasterReviewRecord;
       fields?: FieldDecisionRow[];
@@ -1945,7 +2056,8 @@ async function startServer() {
       return;
     }
     const fid = String(master.farm_id);
-    masterReviews.set(fid, master);
+    const actor = (res.locals.authUser as AuthenticatedUser | undefined)?.key;
+    saveMasterReview(master, actor);
 
     if (Array.isArray(fields)) {
       const filtered = fields.filter(
@@ -1955,21 +2067,23 @@ async function startServer() {
           f.Suggested_Correction_or_Comment.trim() !== '' ||
           f.Attach_to_Summary
       );
-      fieldReviews.set(fid, filtered);
+      saveFieldReviews(fid, filtered, actor);
     }
 
+    logAudit({ userKey: actor, action: 'review_saved', target: fid });
     res.json({ ok: true });
   });
 
   // 8. Airtable Upsert Sync
-  app.post('/api/airtable/sync', async (req, res) => {
+  app.post('/api/airtable/sync', requireAuth, async (req, res) => {
     const rec = req.body as MasterReviewRecord;
     if (!rec || !rec.farm_id) {
       res.status(400).json({ ok: false, message: 'بيانات المزرعة ناقصة.' });
       return;
     }
 
-    masterReviews.set(String(rec.farm_id), rec);
+    const actor = (res.locals.authUser as AuthenticatedUser | undefined)?.key;
+    saveMasterReview(rec, actor);
 
     const apiKey = process.env.AIRTABLE_API_KEY?.trim();
     const baseId = process.env.AIRTABLE_BASE_ID?.trim();
@@ -2058,6 +2172,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`EBDA & Kobo Farm QA server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Persistence: SQLite at ${DB_PATH}`);
   });
 }
 

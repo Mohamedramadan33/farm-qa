@@ -3,3 +3,13 @@ dist/
 .env
 .env.local
 *.tmp
+
+# Local runtime data: SQLite database, WAL files, generated session secret
+.data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Feedback queue captured from the auditor UI
+dataset/feedback_queue/
+tsconfig.tsbuildinfo
