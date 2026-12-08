@@ -74,8 +74,28 @@ export interface MorphologicalFallbackStats {
   boxes: TreeDetectionBox[];
   gate1VegPixels: number;
   gate2ComponentsRejected: number;
+  gate2KeptPixels: number;
   gate2ActivePct: number;
   gate3BasinsProposed: number;
+  gateStats: MorphologicalGateStats;
+}
+
+/** Per-gate counters, so a zero count can be attributed to the gate that caused it. */
+export interface MorphologicalGateStats {
+  peaks: number;
+  seeds: number;
+  basins: number;
+  rejectedArea: number;
+  rejectedCircularity: number;
+  rejectedAspect: number;
+  rejectedCenter: number;
+  rejectedShadow: number;
+  accepted: number;
+  circMin: number;
+  circMedian: number;
+  passCirc050: number;
+  passCirc040: number;
+  passCirc030: number;
 }
 
 /**
@@ -791,8 +811,25 @@ export function runMorphologicalFourGateFallback(params: {
       boxes: [],
       gate1VegPixels,
       gate2ComponentsRejected,
+      gate2KeptPixels: 0,
       gate2ActivePct,
       gate3BasinsProposed: 0,
+      gateStats: {
+        peaks: 0,
+        seeds: 0,
+        basins: 0,
+        rejectedArea: 0,
+        rejectedCircularity: 0,
+        rejectedAspect: 0,
+        rejectedCenter: 0,
+        rejectedShadow: 0,
+        accepted: 0,
+        circMin: 0,
+        circMedian: 0,
+        passCirc050: 0,
+        passCirc040: 0,
+        passCirc030: 0,
+      },
     };
   }
 
@@ -919,6 +956,23 @@ export function runMorphologicalFourGateFallback(params: {
   }
 
   const gate3BasinsProposed = basinMap.size;
+  const gateStats: MorphologicalGateStats = {
+    peaks: rawPeaks.length,
+    seeds: seeds.length,
+    basins: gate3BasinsProposed,
+    rejectedArea: 0,
+    rejectedCircularity: 0,
+    rejectedAspect: 0,
+    rejectedCenter: 0,
+    rejectedShadow: 0,
+    accepted: 0,
+    circMin: 0,
+    circMedian: 0,
+    passCirc050: 0,
+    passCirc040: 0,
+    passCirc030: 0,
+  };
+  const circValues: number[] = [];
   const verifiedBoxes: TreeDetectionBox[] = [];
   let nextBoxId = 1;
 
@@ -928,6 +982,7 @@ export function runMorphologicalFourGateFallback(params: {
 
     const eqDiamM = 2 * Math.sqrt(areaPx / Math.PI) * mpp;
     if (eqDiamM < DETECTION_CONFIG.minCrownDiamM || eqDiamM > DETECTION_CONFIG.maxCrownDiamM) {
+      gateStats.rejectedArea++;
       continue;
     }
 
@@ -956,7 +1011,14 @@ export function runMorphologicalFourGateFallback(params: {
     if (perimeterPx <= 1) continue;
 
     const circularity = (4 * Math.PI * areaPx) / (perimeterPx * perimeterPx);
-    if (circularity < DETECTION_CONFIG.minWatershedCircularity) continue;
+    circValues.push(circularity);
+    if (circularity >= 0.5) gateStats.passCirc050++;
+    if (circularity >= 0.4) gateStats.passCirc040++;
+    if (circularity >= 0.3) gateStats.passCirc030++;
+    if (circularity < DETECTION_CONFIG.minWatershedCircularity) {
+      gateStats.rejectedCircularity++;
+      continue;
+    }
 
     const mx = st.sumX / areaPx;
     const my = st.sumY / areaPx;
@@ -969,11 +1031,17 @@ export function runMorphologicalFourGateFallback(params: {
     const lam1 = trace / 2 + disc;
     const lam2 = Math.max(0.15, trace / 2 - disc);
     const aspectRatio = Math.sqrt(lam1 / lam2);
-    if (aspectRatio > 2.2) continue;
+    if (aspectRatio > 2.2) {
+      gateStats.rejectedAspect++;
+      continue;
+    }
 
     const cx = Math.round(mx);
     const cy = Math.round(my);
-    if (cx < 2 || cx >= w - 2 || cy < 2 || cy >= h - 2 || !strictMask[cy * w + cx]) continue;
+    if (cx < 2 || cx >= w - 2 || cy < 2 || cy >= h - 2 || !strictMask[cy * w + cx]) {
+      gateStats.rejectedCenter++;
+      continue;
+    }
 
     const radiusPx = Math.max(4, Math.round(eqDiamM / 2 / Math.max(mpp, 0.12)));
 
@@ -995,7 +1063,10 @@ export function runMorphologicalFourGateFallback(params: {
       exg,
       lapMag
     );
-    if (!evalRes || !evalRes.hasPairedCastShadow) continue;
+    if (!evalRes || !evalRes.hasPairedCastShadow) {
+      gateStats.rejectedShadow++;
+      continue;
+    }
 
     const onBoundary = Boolean(boundaryMask[cy * w + cx]);
     const cls = inferFallbackTreeClass(species, onBoundary, eqDiamM);
@@ -1023,12 +1094,21 @@ export function runMorphologicalFourGateFallback(params: {
     });
   }
 
+  gateStats.accepted = verifiedBoxes.length;
+  if (circValues.length > 0) {
+    const sorted = [...circValues].sort((a, b) => a - b);
+    gateStats.circMin = Number(sorted[0].toFixed(3));
+    gateStats.circMedian = Number(sorted[Math.floor(sorted.length / 2)].toFixed(3));
+  }
+
   return {
     boxes: verifiedBoxes,
     gate1VegPixels,
     gate2ComponentsRejected,
+    gate2KeptPixels,
     gate2ActivePct,
     gate3BasinsProposed,
+    gateStats,
   };
 }
 
@@ -1524,6 +1604,22 @@ export async function detectTreesHybrid(params: {
       mpp,
       durationMs: Math.round(performance.now() - tMorph),
       notesAr: `فصل التيجان عبر مسافة أقليدس واستبعاد حقول البرسيم المتصلة (${morph.gate2ComponentsRejected} منطقة مستبعدة).`,
+      diagnostics: {
+        gate1VegPixels: morph.gate1VegPixels,
+        gate1PassPct: stage1Diag.gate1PassPct,
+        strictTotalPx: stage1Diag.strictTotalPx,
+        spectralVegPixels: stage1Diag.spectralVegPixels,
+        ...Object.fromEntries(
+          Object.entries(stage1Diag.gate1Fail).map(([k, v]) => [`gate1Fail_${k}`, v])
+        ),
+        largestComponentPx: stage1Diag.largestComponentPx,
+        gate2RejectedByShadow: stage1Diag.gate2RejectedByShadow,
+        gate2RejectedByLapVar: stage1Diag.gate2RejectedByLapVar,
+        gate2KeptPixels: morph.gate2KeptPixels,
+        gate2ComponentsRejected: morph.gate2ComponentsRejected,
+        gate2ActivePct: morph.gate2ActivePct,
+        ...morph.gateStats,
+      },
     })
   );
 

@@ -184,10 +184,23 @@ for (const row of selected) {
       highRes: HIGH_RES,
       confThresh: CONF,
     });
+    const imgDir = arg('images');
+    if (imgDir) {
+      fs.mkdirSync(imgDir, { recursive: true });
+      for (const [kind, dataUrl] of [
+        ['raw', res.rawImageUrl],
+        ['masked', res.maskedImageUrl],
+      ] as const) {
+        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image')) {
+          fs.writeFileSync(`${imgDir}/${code}-${kind}.png`, Buffer.from(dataUrl.split(',')[1], 'base64'));
+        }
+      }
+    }
     const libs = (res.libraryComparison?.libraries || []).map((l) => ({
       id: l.id,
       status: l.status,
       count: l.count,
+      diagnostics: l.diagnostics ?? null,
     }));
     results.push({
       farm: code,
