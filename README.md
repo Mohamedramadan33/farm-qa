@@ -61,8 +61,15 @@ import and removed from the file, and the JSON files are left untouched afterwar
 - A new account gets a random first-login password, printed once to the console and written to
   `.data/first_login_passwords.json` (mode 0600) until that person sets their own. The app
   forces a password change at that point.
-- Admins see every farm; reviewers only see the farms `work_divider.py` assigned to them.
-  `FARM_QA_ADMINS` is a comma-separated list of team keys and defaults to `mohamed`.
+- Admins see every farm; reviewers only see the farms `work_divider.py` assigned to them
+  plus any farm they reviewed themselves. `FARM_QA_ADMINS` is a comma-separated list of team
+  keys and defaults to `mohamed`.
+- A session is a random id plus an HMAC over id, user and expiry, signed with
+  `.data/python_session_secret` (created 0600 on first use) and checked against the `sessions`
+  row on every rerun. Logout revokes the row, so a copied token stops working immediately.
+  Sessions last 12 hours (`FARM_QA_SESSION_HOURS`). Streamlit cannot set an `HttpOnly` cookie
+  without an extra package, so the token lives in server-side session state: closing the
+  browser ends the session.
 
 ## Tests
 
@@ -70,7 +77,7 @@ import and removed from the file, and the JSON files are left untouched afterwar
 npm test                                   # all TypeScript tests (node:test via tsx)
 npm run lint                               # tsc --noEmit
 npm run build                              # tsc -b && vite build
-python3 -m unittest tests.test_pipeline tests.test_auth tests.test_db   # Python tests
+python3 -m unittest tests.test_pipeline tests.test_auth tests.test_db tests.test_access tests.test_sessions
 ```
 
 ### Measuring tree counts

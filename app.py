@@ -29,6 +29,7 @@ from folium import Map, Polygon as FoliumPolygon, Marker, TileLayer, CircleMarke
 from streamlit_folium import st_folium
 
 import access_control
+import sessions as session_store
 import farm_qa_core as core
 import pgs_rules as pgs
 import team_store as store
@@ -520,6 +521,19 @@ def run_cached_satellite_canopy(
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
+if "session_token" not in st.session_state:
+    st.session_state.session_token = None
+
+# A session must still be live on the server, not just in this browser tab.
+if st.session_state.authenticated:
+    _session_user = session_store.validate_session(store.DATA_DIR, st.session_state.session_token)
+    if not _session_user:
+        st.session_state.authenticated = False
+        st.session_state.session_token = None
+        st.session_state.session_expired = True
+    else:
+        st.session_state.current_user = _session_user
+
 if "must_change_password" not in st.session_state:
     st.session_state.must_change_password = False
 
@@ -566,6 +580,9 @@ if not st.session_state.authenticated:
             unsafe_allow_html=True,
         )
 
+        if st.session_state.get("session_expired"):
+            st.info("انتهت الجلسة أو تم تسجيل الخروج. سجّل الدخول مرة أخرى للمتابعة.")
+
         with st.form("login_form"):
             st.subheader("🔐 تسجيل الدخول إلى النظام")
             user_choice = st.selectbox(
@@ -583,8 +600,12 @@ if not st.session_state.authenticated:
             if submit_login:
                 verified = store.verify_user(user_choice, user_pass)
                 if verified:
+                    st.session_state.session_token = session_store.create_session(
+                        store.DATA_DIR, verified["key"]
+                    )
+                    st.session_state.session_expired = False
                     st.session_state.authenticated = True
-                    st.session_state.current_user = user_choice
+                    st.session_state.current_user = verified["key"]
                     st.session_state.must_change_password = bool(verified.get("must_change_password"))
                     st.session_state.login_name = verified.get("name") or wd.display_name(user_choice)
                     st.rerun()
@@ -719,7 +740,11 @@ with st.sidebar:
     st.caption(f"حالة المصدر: {data_source_badge}")
 
     if st.button("🚪 تسجيل الخروج", **_STRETCH_KW):
+        session_store.revoke_session(store.DATA_DIR, st.session_state.get("session_token"))
         st.session_state.authenticated = False
+        st.session_state.session_token = None
+        st.session_state.session_expired = True
+        st.session_state.must_change_password = False
         st.rerun()
 
     st.markdown("---")
