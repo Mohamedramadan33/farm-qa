@@ -452,9 +452,16 @@ export function computeStage1VegetationMask(params: {
 }): {
   vegMask: Uint8Array;
   gate1VegPixels: number;
+  gate1PassPct: number;
+  strictTotalPx: number;
+  spectralVegPixels: number;
+  largestComponentPx: number;
   gate2ComponentsRejected: number;
+  gate2RejectedByShadow: number;
+  gate2RejectedByLapVar: number;
   gate2KeptPixels: number;
   gate2ActivePct: number;
+  gate1Fail: Record<string, number>;
 } {
   const { rgba, width: w, height: h, strictMask, mpp, maps } = params;
   const { lum, hsvV, hsvS, exg, lapMag } = maps;
@@ -463,10 +470,17 @@ export function computeStage1VegetationMask(params: {
   const vegMask = new Uint8Array(n);
   let gate1VegPixels = 0;
   let strictTotal = 0;
+  let spectralVegPixels = 0;
+  const gate1Fail: Record<string, number> = {
+    exg: 0,
+    sat: 0,
+    dark: 0,
+    bright: 0,
+    blue: 0,
+  };
 
   for (let i = 0; i < n; i++) {
-    if (!strictMask[i]) continue;
-    strictTotal++;
+    if (strictMask[i]) strictTotal++;
     const o = i * 4;
     const r = rgba[o];
     const g = rgba[o + 1];
@@ -474,9 +488,24 @@ export function computeStage1VegetationMask(params: {
     const v = hsvV[i];
     const s = hsvS[i];
     const e = exg[i];
-    if (e > 0.045 && g > r * 0.94 && s >= 0.14 && v >= 0.16 && v <= 0.88 && b <= g * 1.05) {
-      vegMask[i] = 1;
-      gate1VegPixels++;
+    // Greenness is judged by ExG alone. An extra raw red/green ratio test used to sit
+    // here (g > r * 0.94) and rejected most real canopy: on ISM-2015, 137,735 polygon
+    // pixels passed ExG and every other test but failed only that ratio.
+    if (
+      e > 0.045 &&
+      s >= 0.14 && v >= 0.16 && v <= 0.88 && b <= g * 1.05) {
+      spectralVegPixels++;
+      if (strictMask[i]) {
+        vegMask[i] = 1;
+        gate1VegPixels++;
+      }
+    } else if (strictMask[i]) {
+      if (e <= 0.045) gate1Fail.exg++;
+      else if (b > g * 1.05) gate1Fail.blue++;
+      else if (s < 0.14) gate1Fail.sat++;
+      else if (v < 0.16) gate1Fail.dark++;
+      else if (v > 0.88) gate1Fail.bright++;
+      else gate1Fail.blue++;
     }
   }
 
@@ -484,6 +513,9 @@ export function computeStage1VegetationMask(params: {
   const visited = new Uint8Array(n);
   const queue = new Int32Array(n);
   let gate2ComponentsRejected = 0;
+  let gate2RejectedByShadow = 0;
+  let gate2RejectedByLapVar = 0;
+  let largestComponentPx = 0;
 
   for (let seed = 0; seed < n; seed++) {
     if (!vegMask[seed] || visited[seed]) continue;
@@ -527,6 +559,7 @@ export function computeStage1VegetationMask(params: {
     }
 
     const compAreaM2 = tail * pxAreaM2;
+    if (tail > largestComponentPx) largestComponentPx = tail;
     if (compAreaM2 > DETECTION_CONFIG.cropSheetAreaM2) {
       const compMeanLum = lumSum / Math.max(1, tail);
       const shadowCutoff = compMeanLum * (1 - DETECTION_CONFIG.minCastShadowDrop);
@@ -556,6 +589,8 @@ export function computeStage1VegetationMask(params: {
 
       if (shadowRatio < 0.025 || lapVar < 36.0) {
         gate2ComponentsRejected++;
+        if (shadowRatio < 0.025) gate2RejectedByShadow++;
+        if (lapVar < 36.0) gate2RejectedByLapVar++;
         for (let k = 0; k < tail; k++) {
           vegMask[queue[k]] = 0;
         }
@@ -573,9 +608,17 @@ export function computeStage1VegetationMask(params: {
   return {
     vegMask,
     gate1VegPixels,
+    gate1PassPct:
+      strictTotal > 0 ? Number(((gate1VegPixels / strictTotal) * 100).toFixed(1)) : 0,
+    strictTotalPx: strictTotal,
+    spectralVegPixels,
+    largestComponentPx,
     gate2ComponentsRejected,
+    gate2RejectedByShadow,
+    gate2RejectedByLapVar,
     gate2KeptPixels,
     gate2ActivePct,
+    gate1Fail,
   };
 }
 

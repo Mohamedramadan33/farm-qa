@@ -51,14 +51,51 @@ export interface ModelStatusInfo {
   onnxReady: boolean;
   onnxUrl: string | null;
   backendYoloReady: boolean;
+  /** Class names the ONNX weights were trained on, when the server knows them. */
+  onnxClasses?: string[] | null;
+  /** False when the weights' classes do not match the tree classes this app counts. */
+  onnxClassesOk?: boolean;
+  /** Server-authored Arabic reason when the shipped weights are not a tree model. */
+  yoloWeightsNotice?: string | null;
+}
+
+/**
+ * The learned tier may only run when its weights are trained on the same three
+ * tree classes this app counts. A foreign checkpoint (say person/vehicle/fire)
+ * would otherwise be forced into classId 0 and injected as orchard trees, which
+ * is worse than having no learned tier at all.
+ */
+export function isOnnxModelUsable(status: ModelStatusInfo): boolean {
+  if (!status.onnxReady) return false;
+  return status.onnxClassesOk !== false;
 }
 
 export interface MorphologicalFallbackStats {
   boxes: TreeDetectionBox[];
   gate1VegPixels: number;
   gate2ComponentsRejected: number;
+  gate2KeptPixels: number;
   gate2ActivePct: number;
   gate3BasinsProposed: number;
+  gateStats: MorphologicalGateStats;
+}
+
+/** Per-gate counters, so a zero count can be attributed to the gate that caused it. */
+export interface MorphologicalGateStats {
+  peaks: number;
+  seeds: number;
+  basins: number;
+  rejectedArea: number;
+  rejectedCircularity: number;
+  rejectedAspect: number;
+  rejectedCenter: number;
+  rejectedShadow: number;
+  accepted: number;
+  circMin: number;
+  circMedian: number;
+  passCirc050: number;
+  passCirc040: number;
+  passCirc030: number;
 }
 
 /**
@@ -504,6 +541,9 @@ export async function getModelStatus(): Promise<ModelStatusInfo> {
         onnxReady: Boolean(data.onnxReady),
         onnxUrl: data.onnxUrl || null,
         backendYoloReady: Boolean(data.backendYoloReady),
+        onnxClasses: Array.isArray(data.onnxClasses) ? data.onnxClasses : null,
+        onnxClassesOk: data.onnxClassesOk !== false,
+        yoloWeightsNotice: data.yoloWeightsNotice || null,
       };
       return cachedModelStatus;
     }
@@ -771,8 +811,25 @@ export function runMorphologicalFourGateFallback(params: {
       boxes: [],
       gate1VegPixels,
       gate2ComponentsRejected,
+      gate2KeptPixels: 0,
       gate2ActivePct,
       gate3BasinsProposed: 0,
+      gateStats: {
+        peaks: 0,
+        seeds: 0,
+        basins: 0,
+        rejectedArea: 0,
+        rejectedCircularity: 0,
+        rejectedAspect: 0,
+        rejectedCenter: 0,
+        rejectedShadow: 0,
+        accepted: 0,
+        circMin: 0,
+        circMedian: 0,
+        passCirc050: 0,
+        passCirc040: 0,
+        passCirc030: 0,
+      },
     };
   }
 
@@ -899,6 +956,23 @@ export function runMorphologicalFourGateFallback(params: {
   }
 
   const gate3BasinsProposed = basinMap.size;
+  const gateStats: MorphologicalGateStats = {
+    peaks: rawPeaks.length,
+    seeds: seeds.length,
+    basins: gate3BasinsProposed,
+    rejectedArea: 0,
+    rejectedCircularity: 0,
+    rejectedAspect: 0,
+    rejectedCenter: 0,
+    rejectedShadow: 0,
+    accepted: 0,
+    circMin: 0,
+    circMedian: 0,
+    passCirc050: 0,
+    passCirc040: 0,
+    passCirc030: 0,
+  };
+  const circValues: number[] = [];
   const verifiedBoxes: TreeDetectionBox[] = [];
   let nextBoxId = 1;
 
@@ -908,6 +982,7 @@ export function runMorphologicalFourGateFallback(params: {
 
     const eqDiamM = 2 * Math.sqrt(areaPx / Math.PI) * mpp;
     if (eqDiamM < DETECTION_CONFIG.minCrownDiamM || eqDiamM > DETECTION_CONFIG.maxCrownDiamM) {
+      gateStats.rejectedArea++;
       continue;
     }
 
@@ -936,7 +1011,14 @@ export function runMorphologicalFourGateFallback(params: {
     if (perimeterPx <= 1) continue;
 
     const circularity = (4 * Math.PI * areaPx) / (perimeterPx * perimeterPx);
-    if (circularity < DETECTION_CONFIG.minWatershedCircularity) continue;
+    circValues.push(circularity);
+    if (circularity >= 0.5) gateStats.passCirc050++;
+    if (circularity >= 0.4) gateStats.passCirc040++;
+    if (circularity >= 0.3) gateStats.passCirc030++;
+    if (circularity < DETECTION_CONFIG.minWatershedCircularity) {
+      gateStats.rejectedCircularity++;
+      continue;
+    }
 
     const mx = st.sumX / areaPx;
     const my = st.sumY / areaPx;
@@ -949,11 +1031,17 @@ export function runMorphologicalFourGateFallback(params: {
     const lam1 = trace / 2 + disc;
     const lam2 = Math.max(0.15, trace / 2 - disc);
     const aspectRatio = Math.sqrt(lam1 / lam2);
-    if (aspectRatio > 2.2) continue;
+    if (aspectRatio > 2.2) {
+      gateStats.rejectedAspect++;
+      continue;
+    }
 
     const cx = Math.round(mx);
     const cy = Math.round(my);
-    if (cx < 2 || cx >= w - 2 || cy < 2 || cy >= h - 2 || !strictMask[cy * w + cx]) continue;
+    if (cx < 2 || cx >= w - 2 || cy < 2 || cy >= h - 2 || !strictMask[cy * w + cx]) {
+      gateStats.rejectedCenter++;
+      continue;
+    }
 
     const radiusPx = Math.max(4, Math.round(eqDiamM / 2 / Math.max(mpp, 0.12)));
 
@@ -975,7 +1063,10 @@ export function runMorphologicalFourGateFallback(params: {
       exg,
       lapMag
     );
-    if (!evalRes || !evalRes.hasPairedCastShadow) continue;
+    if (!evalRes || !evalRes.hasPairedCastShadow) {
+      gateStats.rejectedShadow++;
+      continue;
+    }
 
     const onBoundary = Boolean(boundaryMask[cy * w + cx]);
     const cls = inferFallbackTreeClass(species, onBoundary, eqDiamM);
@@ -1003,12 +1094,21 @@ export function runMorphologicalFourGateFallback(params: {
     });
   }
 
+  gateStats.accepted = verifiedBoxes.length;
+  if (circValues.length > 0) {
+    const sorted = [...circValues].sort((a, b) => a - b);
+    gateStats.circMin = Number(sorted[0].toFixed(3));
+    gateStats.circMedian = Number(sorted[Math.floor(sorted.length / 2)].toFixed(3));
+  }
+
   return {
     boxes: verifiedBoxes,
     gate1VegPixels,
     gate2ComponentsRejected,
+    gate2KeptPixels,
     gate2ActivePct,
     gate3BasinsProposed,
+    gateStats,
   };
 }
 
@@ -1299,11 +1399,11 @@ export async function detectTreesHybrid(params: {
   let yoloEngineLabel = '';
   let yoloRan = false;
 
-  if (slices.length > 0 && (modelStatus.onnxReady || modelStatus.backendYoloReady)) {
+  if (slices.length > 0 && ((modelStatus.onnxReady && isOnnxModelUsable(modelStatus)) || modelStatus.backendYoloReady)) {
     const yoloSlices = slices;
     let rawYoloCands: RawCandidate[] = [];
 
-    if (modelStatus.onnxReady && modelStatus.onnxUrl) {
+    if (modelStatus.onnxReady && modelStatus.onnxUrl && isOnnxModelUsable(modelStatus)) {
       const session = await getOnnxSession(modelStatus.onnxUrl);
       if (session) {
         for (let i = 0; i < yoloSlices.length; i++) {
@@ -1444,6 +1544,7 @@ export async function detectTreesHybrid(params: {
   }
 
   if (!yoloRan) {
+    const classesMismatch = modelStatus.onnxReady && !isOnnxModelUsable(modelStatus);
     baseLibraries.push(
       summarizeLibraryResult({
         id: 'yolov8_onnx',
@@ -1452,7 +1553,10 @@ export async function detectTreesHybrid(params: {
         libraryBadge: 'onnxruntime-web',
         category: 'deep_learning',
         status: 'unavailable',
-        unavailableReason: 'أوزان best.onnx / خدمة FastAPI YOLO غير متوفرة حالياً',
+        unavailableReason: classesMismatch
+          ? `أوزان ONNX مدرّبة على فئات مختلفة (${(modelStatus.onnxClasses || []).join(', ') || 'غير معروفة'}) وليست فئات الأشجار — تم تعطيلها بدل حساب أشجار خاطئة.`
+          : modelStatus.yoloWeightsNotice ||
+            'أوزان best.onnx / خدمة FastAPI YOLO غير متوفرة حالياً',
         boxes: [],
         inwardBufferM,
         mpp,
@@ -1500,6 +1604,22 @@ export async function detectTreesHybrid(params: {
       mpp,
       durationMs: Math.round(performance.now() - tMorph),
       notesAr: `فصل التيجان عبر مسافة أقليدس واستبعاد حقول البرسيم المتصلة (${morph.gate2ComponentsRejected} منطقة مستبعدة).`,
+      diagnostics: {
+        gate1VegPixels: morph.gate1VegPixels,
+        gate1PassPct: stage1Diag.gate1PassPct,
+        strictTotalPx: stage1Diag.strictTotalPx,
+        spectralVegPixels: stage1Diag.spectralVegPixels,
+        ...Object.fromEntries(
+          Object.entries(stage1Diag.gate1Fail).map(([k, v]) => [`gate1Fail_${k}`, v])
+        ),
+        largestComponentPx: stage1Diag.largestComponentPx,
+        gate2RejectedByShadow: stage1Diag.gate2RejectedByShadow,
+        gate2RejectedByLapVar: stage1Diag.gate2RejectedByLapVar,
+        gate2KeptPixels: morph.gate2KeptPixels,
+        gate2ComponentsRejected: morph.gate2ComponentsRejected,
+        gate2ActivePct: morph.gate2ActivePct,
+        ...morph.gateStats,
+      },
     })
   );
 

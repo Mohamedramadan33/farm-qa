@@ -13,3 +13,9 @@ dist/
 # Feedback queue captured from the auditor UI
 dataset/feedback_queue/
 tsconfig.tsbuildinfo
+
+# Derived ONNX export of the tree weights (run scripts/export_onnx.py)
+models/*.onnx
+models/*.onnx.meta.json
+public/models/*.onnx
+public/models/*.onnx.meta.json

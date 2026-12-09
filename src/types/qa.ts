@@ -193,6 +193,8 @@ export interface LibraryDetectionSummary {
   durationMs: number;
   boxes: TreeDetectionBox[];
   notesAr: string;
+  /** Per-stage counters for diagnosing why an engine produced few or no trees. */
+  diagnostics?: Record<string, number>;
 }
 
 export interface AiLibraryArbitration {

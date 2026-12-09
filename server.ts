@@ -136,6 +136,58 @@ function resolveConfinedModel(relCandidates: string[]): string | null {
   return null;
 }
 
+interface OnnxMeta {
+  classes?: string[];
+  imgsz?: number;
+  exportedAt?: string;
+  source?: string;
+}
+
+/** Sidecar written by scripts/export_onnx.py next to the exported weights. */
+function readOnnxMeta(): OnnxMeta | null {
+  const metaPath = resolveConfinedModel([
+    'public/models/best.onnx.meta.json',
+    'models/best.onnx.meta.json',
+  ]);
+  if (!metaPath) return null;
+  try {
+    return JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as OnnxMeta;
+  } catch {
+    return null;
+  }
+}
+
+function classesMatchTreeClasses(classes: string[] | null | undefined): boolean {
+  if (!Array.isArray(classes) || classes.length === 0) return false;
+  const wanted = TREE_CLASSES as readonly string[];
+  return classes.length === wanted.length && wanted.every((c) => classes.includes(c));
+}
+
+let cachedPtClasses: { classes: string[]; ok: boolean } | null = null;
+let ptClassesChecked = false;
+
+/** Read the class names out of models/best.pt once. */
+async function inspectPtClasses(
+  ptPath: string
+): Promise<{ classes: string[]; ok: boolean } | null> {
+  if (ptClassesChecked) return cachedPtClasses;
+  ptClassesChecked = true;
+  const script =
+    'import json,sys\nfrom ultralytics import YOLO\nm=YOLO(sys.argv[1])\nprint(json.dumps(list(m.names.values())))\n';
+  try {
+    const { stdout } = await execFileAsync('python3', ['-c', script, ptPath], {
+      timeout: 30000,
+      maxBuffer: 1024 * 1024,
+    });
+    const parsed = JSON.parse(String(stdout).trim().split('\n').pop() || '[]') as unknown;
+    const classes = Array.isArray(parsed) ? parsed.map(String) : [];
+    cachedPtClasses = { classes, ok: classesMatchTreeClasses(classes) };
+  } catch {
+    cachedPtClasses = null;
+  }
+  return cachedPtClasses;
+}
+
 let cachedPyYoloAvail: boolean | null = null;
 async function checkPythonYoloAvailable(): Promise<boolean> {
   if (cachedPyYoloAvail !== null) return cachedPyYoloAvail;
@@ -331,6 +383,18 @@ const TREE_VISION_SYSTEM_INSTRUCTION = [
   'Always emit separate tight bounding boxes centered on sunlit leafy crowns ONLY (never include long cast shadow tails inside box_2d).',
   'Return strictly valid JSON matching the schema.',
 ].join(' ');
+
+/**
+ * Spacing gate for Gemini calls. Free-tier keys are limited per minute, so the tile
+ * fan-out waits its turn instead of burning the quota and returning 429 on every tile.
+ */
+let geminiNextSlotMs = 0;
+async function paceGeminiCall(minIntervalMs: number): Promise<void> {
+  const now = Date.now();
+  const waitMs = Math.max(0, geminiNextSlotMs - now);
+  geminiNextSlotMs = Math.max(now, geminiNextSlotMs) + minIntervalMs;
+  if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+}
 
 function buildTreeVisionPrompt(tileW: number, tileH: number, mpp: number, isHighRes = false): string {
   const pxPerM = 1 / Math.max(mpp, 0.08);
@@ -920,13 +984,35 @@ async function startServer() {
     const remoteUrl = (process.env.YOLO_INFER_URL || '').trim();
     const pyReady = ptPath ? await checkPythonYoloAvailable() : false;
 
+    const onnxMeta = onnxPath ? readOnnxMeta() : null;
+    const onnxClasses = onnxMeta?.classes ?? null;
+    // Fail closed: an ONNX file without a sidecar cannot be verified against the
+    // tree classes, so the learned tier stays off until it is exported properly.
+    const onnxClassesOk = Boolean(onnxPath) && classesMatchTreeClasses(onnxClasses);
+    const ptInfo = ptPath ? await inspectPtClasses(ptPath) : null;
+    const ptClassesOk = Boolean(ptInfo?.ok);
+
+    let yoloWeightsNotice: string | null = null;
+    if (onnxPath && !onnxClassesOk) {
+      yoloWeightsNotice = onnxClasses
+        ? `أوزان best.onnx مدرّبة على فئات (${onnxClasses.join(', ')}) وليست فئات الأشجار — تم تعطيلها بدل حساب أشجار خاطئة.`
+        : 'ملف best.onnx موجود بدون بيانات الفئات، فلا يمكن التأكد أنه نموذج أشجار — شغّل scripts/export_onnx.py لتصديره مع البيانات.';
+    } else if (!onnxPath && ptPath && ptInfo && !ptClassesOk) {
+      yoloWeightsNotice = `أوزان best.pt مدرّبة على فئات (${ptInfo.classes.join(', ')}) وليست فئات الأشجار — لن يُستخدم النموذج في العدّ.`;
+    }
+
     res.json({
       ok: true,
       geminiReady,
       onnxReady: Boolean(onnxPath),
       onnxUrl: onnxPath ? '/models/best.onnx' : null,
+      onnxClasses,
+      onnxClassesOk,
       ptReady: Boolean(ptPath),
-      backendYoloReady: Boolean(remoteUrl || pyReady),
+      ptClasses: ptInfo?.classes ?? null,
+      ptClassesOk,
+      backendYoloReady: Boolean(remoteUrl) || (pyReady && ptClassesOk),
+      yoloWeightsNotice,
       classes: TREE_CLASSES,
       config: detectionConfig,
     });
@@ -1085,7 +1171,11 @@ async function startServer() {
 
     const rawBoxes: ServerDetectionBox[] = [];
     const tileErrors: string[] = [];
-    const concurrency = isHighRes ? 3 : 4;
+    // Free-tier keys allow 5 generate-content requests per minute for the model, so the
+    // tile fan-out has to be paced. GEMINI_MIN_INTERVAL_MS sets the gap between requests
+    // (0 or unset keeps the parallel path a paid key can use).
+    const geminiMinIntervalMs = Math.max(0, Number(process.env.GEMINI_MIN_INTERVAL_MS) || 0);
+    const concurrency = geminiMinIntervalMs > 0 ? 1 : isHighRes ? 3 : 4;
 
     const runTile = async (tile: (typeof validTiles)[number]): Promise<void> => {
       const prompt = buildTreeVisionPrompt(tile.width, tile.height, mpp, isHighRes);
@@ -1098,8 +1188,9 @@ async function startServer() {
       const textPart = { text: prompt };
 
       let lastErr: unknown = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 4; attempt++) {
         try {
+          if (geminiMinIntervalMs > 0) await paceGeminiCall(geminiMinIntervalMs);
           const response = await ai.models.generateContent({
             model: modelName,
             contents: { parts: [imagePart, textPart] },
@@ -1166,8 +1257,13 @@ async function startServer() {
           lastErr = err;
           const msg = err instanceof Error ? err.message : String(err);
           const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(msg);
-          if (!isTransient || attempt === 2) break;
-          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          if (!isTransient || attempt === 3) break;
+          const retryMatch =
+            msg.match(/retry in ([\d.]+)\s*s/i) || msg.match(/"retryDelay"\s*:\s*"(\d+)s"/);
+          const waitMs = retryMatch
+            ? Math.round(Number(retryMatch[1]) * 1000) + 750
+            : 800 * (attempt + 1);
+          await new Promise((r) => setTimeout(r, waitMs));
         }
       }
       tileErrors.push(lastErr instanceof Error ? lastErr.message : String(lastErr));

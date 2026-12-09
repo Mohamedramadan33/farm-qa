@@ -552,6 +552,7 @@ export function summarizeLibraryResult(params: {
   mpp: number;
   durationMs: number;
   notesAr: string;
+  diagnostics?: Record<string, number>;
 }): LibraryDetectionSummary {
   const {
     id,
@@ -567,7 +568,6 @@ export function summarizeLibraryResult(params: {
     durationMs,
     notesAr,
   } = params;
-
   const boundaryCount = boxes.filter((b) => b.onBoundary).length;
   const interiorCount = boxes.length - boundaryCount;
   const activeBoxes = inwardBufferM < -0.5 ? boxes : boxes.filter((b) => b.onBoundary);
@@ -601,6 +601,7 @@ export function summarizeLibraryResult(params: {
     durationMs,
     boxes,
     notesAr,
+    diagnostics: params.diagnostics,
   };
 }
 
