@@ -19,3 +19,6 @@ models/*.onnx
 models/*.onnx.meta.json
 public/models/*.onnx
 public/models/*.onnx.meta.json
+
+__pycache__/
+*.pyc

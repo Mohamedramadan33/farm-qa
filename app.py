@@ -18,7 +18,7 @@ import os
 import re
 import datetime
 from io import BytesIO
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 
 import openpyxl
 import pandas as pd
@@ -154,125 +154,279 @@ SECRET_AIRTABLE_TABLE = get_secret("AIRTABLE_TABLE_NAME")
 # -------------------------------------------------------------------
 # Demo Fallback Seed Submissions (Used only if offline or no token)
 # -------------------------------------------------------------------
-DEMO_FARMS = [
+# Demo submissions are shaped exactly like a real Kobo submission for this form: same groups
+# (at_house, engineer_data, farm_details, basins, boundary_trees, soil_samples, crops_current,
+# crops_prev, docs) and the same field codes the form uses, so they go through
+# extract_farm_record exactly like live data and the page shows the same wording. Names and
+# phones are fictional; polygons sit on real orchard parcels so the tree counter has something
+# real to count. Tree counts below are what the detector finds in each polygon today.
+DEMO_SUBMISSIONS: List[Dict[str, Any]] = [
     {
-        "_id": 1001,
-        "farm_id": "EG-GZ-2024-001",
-        "farm_name": "مزرعة الهدى العضوية",
-        "engineer_name": "م. أحمد عثمان",
-        "rep_name": "الحاج رضوان الأباصيري",
-        "rep_phone": "01012345678",
-        "governorate": "الجيزة",
-        "visit_date": "2024-05-12",
-        "submission_time": "2024-05-14",
-        "audit_type": "تجديد شهادة PGS السنوية",
-        "season": "صيفي 2024",
-        "farm_area": 12.5,
-        "soil_type": "طميية رملية خفيفة",
-        "irrig_type": "تنقيط حديث مع طلمبة طاقة شمسية",
-        "tree_type": "جازورين",
-        "tree_number": 420,
-        "gps_polygon": "30.0125 31.1820 18 3; 30.0145 31.1855 18 3; 30.0110 31.1870 18 3; 30.0090 31.1830 18 3; 30.0125 31.1820 18 3",
-        "soil_points": "30.0120 31.1835; 30.0135 31.1850; 30.0115 31.1860; 30.0100 31.1835",
-        "_validation_status": {"uid": "validation_status_approved", "label": "Approved", "color": "#17B890"},
-        "attachments": [],
-        "photos": [
-            {"filename": "boundary_photo.jpg", "url": "https://images.unsplash.com/photo-1500382017468-9049fed747ef?w=600&auto=format&fit=crop", "title": "صورة أشجار الحدود (جازورين)"},
-            {"filename": "soil_photo.jpg", "url": "https://images.unsplash.com/photo-1464226184884-fa280b87c399?w=600&auto=format&fit=crop", "title": "صورة أخذ عينة التربة"},
-            {"filename": "tenure_photo.jpg", "url": "https://images.unsplash.com/photo-1589829545856-d10d557cf95f?w=600&auto=format&fit=crop", "title": "مستند الحيازة والملكية"},
-        ],
-        "flat": {},
-    },
-    {
-        "_id": 1002,
-        "farm_id": "EG-BH-2024-004",
-        "farm_name": "حوض الخير - النوبارية",
-        "engineer_name": "م. مصطفى الشافعي",
-        "rep_name": "عبد الله الشبراوي",
-        "rep_phone": "01234567890",
-        "governorate": "البحيرة",
-        "visit_date": "2024-06-02",
-        "submission_time": "2024-06-03",
-        "audit_type": "معاينة أولية انضمام PGS",
-        "season": "صيفي 2024",
-        "farm_area": 8.0,
-        "soil_type": "رملية مستصلحة",
-        "irrig_type": "ري بالرش المحوري والتنقيط",
-        "tree_type": "زيتون",
-        "tree_number": 190,
-        "gps_polygon": "30.6520 30.1210 22 2; 30.6550 30.1245 22 2; 30.6530 30.1280 22 2; 30.6495 30.1240 22 2; 30.6520 30.1210 22 2",
-        "soil_points": "30.6525 30.1230; 30.6540 30.1250; 30.6520 30.1265; 30.6505 30.1235",
-        "_validation_status": {"uid": "validation_status_on_hold", "label": "On hold", "color": "#F39C12"},
-        "attachments": [],
-        "photos": [
-            {"filename": "olive_trees.jpg", "url": "https://images.unsplash.com/photo-1541888946425-d0fbb186f5f7?w=600&auto=format&fit=crop", "title": "صورة أشجار الزيتون على الحدود"},
-        ],
-        "flat": {},
-    },
-    {
-        "_id": 1003,
-        "farm_id": "EG-MN-2024-019",
-        "farm_name": "مزرعة وادي النيل للتمور",
-        "engineer_name": "م. هاني السعدني",
-        "rep_name": "الحاج ممدوح سويلم",
-        "rep_phone": "01188887777",
-        "governorate": "المنيا",
-        "visit_date": "2024-06-18",
-        "submission_time": "2024-06-20",
-        "audit_type": "تفتيش مفاجئ سنوي",
-        "season": "صيفي 2024",
-        "farm_area": 15.0,
-        "soil_type": "طميية كلسية",
-        "irrig_type": "غمر مقنن بالبوابات",
-        "tree_type": "نخيل",
-        "tree_number": 310,
-        "gps_polygon": "28.1150 30.7420 40 4; 28.1180 30.7460 40 4; 28.1140 30.7490 40 4; 28.1110 30.7440 40 4; 28.1150 30.7420 40 4",
-        "soil_points": "28.1155 30.7435; 28.1170 30.7455; 28.1135 30.7470",
-        "_validation_status": {"uid": "validation_status_not_approved", "label": "Not approved", "color": "#E55E5E"},
-        "attachments": [],
-        "photos": [
-            {"filename": "palm_field.jpg", "url": "https://images.unsplash.com/photo-1509316975850-ff9c5deb0cd9?w=600&auto=format&fit=crop", "title": "صورة النخيل ومصدات الرياح"},
-        ],
-        "flat": {},
-    },
-    {
-        "_id": 1004,
-        "farm_id": "EG-FY-2024-008",
-        "farm_name": "مزارع قارون الحيوية",
-        "engineer_name": "م. كريم البنا",
-        "rep_name": "سيد عبد التواب",
-        "rep_phone": "01543219876",
-        "governorate": "الفيوم",
-        "visit_date": "2024-07-05",
-        "submission_time": "2024-07-06",
-        "audit_type": "مراجعة موسمية",
-        "season": "صيفي 2024",
-        "farm_area": 5.2,
-        "soil_type": "طينية ثقيلة",
-        "irrig_type": "تنقيط تحت سطحي",
-        "tree_type": "كافور",
-        "tree_number": 180,
-        "gps_polygon": "29.3120 30.8250 12 3; 29.3150 30.8280 12 3; 29.3130 30.8310 12 3; 29.3100 30.8270 12 3; 29.3120 30.8250 12 3",
-        "soil_points": "29.3125 30.8260; 29.3140 30.8285; 29.3128 30.8295; 29.3110 30.8265",
+        "_id": 900001,
+        "_submission_time": "2026-12-01T08:40:00Z",
         "_validation_status": {},
-        "attachments": [],
-        "photos": [],
-        "flat": {},
+        "_submitted_by": "",
+        "at_house": {
+            "farm_id": "SLH-2201",
+            "farm_name": "مزرعة الواحة الذهبية"
+        },
+        "engineer_data": {
+            "engineer_name": "م. محمود عبد الرحمن",
+            "__002": "الشرقية",
+            "visit_date": "2026-12-01",
+            "audit_type": "تفتيش سنوي PGS",
+            "__010": "شتوي 2026/2027"
+        },
+        "farm_details": {
+            "rep_name": "الحاج سيد أبو زيد",
+            "rep_phone": "01000000021",
+            "__009": "مملوكة لمالك واحد",
+            "farm_area": "1.0",
+            "gps_outline_of_farm": "30.627933 31.790228 18.0 3.2; 30.627933 31.790898 18.0 3.2; 30.627333 31.790898 18.0 3.2; 30.627333 31.790228 18.0 3.2; 30.627933 31.790228 18.0 3.2",
+            "__047": "طينية طميية",
+            "__048": "ري بالتنقيط المطور",
+            "irrigation_amount_feddan_year": "2450"
+        },
+        "basins": [
+            {
+                "plot_owner": "الحاج سيد أبو زيد",
+                "basin_area": "1.0",
+                "farmer_phone": "01000000021"
+            }
+        ],
+        "boundary_trees": [
+            {
+                "tree_type": "جازورين",
+                "tree_number": "210",
+                "boundary_photo": ""
+            }
+        ],
+        "soil_samples": [
+            {
+                "sample_point": "30.627408 31.790429 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627558 31.790697 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627708 31.790429 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627858 31.790697 18.0 3.1",
+                "soil_photo": ""
+            }
+        ],
+        "crops_current": [
+            {
+                "crop_name": "مانجو",
+                "season_tag": "شتوي 2026/2027",
+                "area_val": "1.0",
+                "expected_yield": "6.5 طن/فدان",
+                "crop_photo": ""
+            }
+        ],
+        "crops_prev": [
+            {
+                "crop_name": "برسيم",
+                "season_tag": "صيفي 2026",
+                "area_val": "1.0",
+                "prev_yield": "3.8 طن/فدان"
+            }
+        ],
+        "docs": {
+            "tenure_photo": "",
+            "biodiversity_doc": "",
+            "gmo_doc": ""
+        }
     },
+    {
+        "_id": 900002,
+        "_submission_time": "2026-12-03T08:40:00Z",
+        "_validation_status": {},
+        "_submitted_by": "",
+        "at_house": {
+            "farm_id": "SLH-2202",
+            "farm_name": "مزرعة البركة للحمضيات"
+        },
+        "engineer_data": {
+            "engineer_name": "م. سارة فتحي",
+            "__002": "الشرقية",
+            "visit_date": "2026-12-03",
+            "audit_type": "تفتيش سنوي PGS",
+            "__010": "شتوي 2026/2027"
+        },
+        "farm_details": {
+            "rep_name": "الحاج رجب الشافعي",
+            "rep_phone": "01000000022",
+            "__009": "مملوكة لمالك واحد",
+            "farm_area": "1.0",
+            "gps_outline_of_farm": "30.627933 31.790936 18.0 3.2; 30.627933 31.791596 18.0 3.2; 30.627333 31.791596 18.0 3.2; 30.627333 31.790936 18.0 3.2; 30.627933 31.790936 18.0 3.2",
+            "__047": "رملية طميية",
+            "__048": "ري بالتنقيط المطور",
+            "irrigation_amount_feddan_year": "2450"
+        },
+        "basins": [
+            {
+                "plot_owner": "الحاج رجب الشافعي",
+                "basin_area": "1.0",
+                "farmer_phone": "01000000022"
+            }
+        ],
+        "boundary_trees": [
+            {
+                "tree_type": "كافور",
+                "tree_number": "85",
+                "boundary_photo": ""
+            }
+        ],
+        "soil_samples": [
+            {
+                "sample_point": "30.627408 31.791134 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627558 31.791398 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627708 31.791134 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627858 31.791398 18.0 3.1",
+                "soil_photo": ""
+            }
+        ],
+        "crops_current": [
+            {
+                "crop_name": "مانجو",
+                "season_tag": "شتوي 2026/2027",
+                "area_val": "1.0",
+                "expected_yield": "6.2 طن/فدان",
+                "crop_photo": ""
+            }
+        ],
+        "crops_prev": [
+            {
+                "crop_name": "فول بلدي",
+                "season_tag": "صيفي 2026",
+                "area_val": "1.0",
+                "prev_yield": "3.8 طن/فدان"
+            }
+        ],
+        "docs": {
+            "tenure_photo": "",
+            "biodiversity_doc": "",
+            "gmo_doc": ""
+        }
+    },
+    {
+        "_id": 900003,
+        "_submission_time": "2026-12-05T08:40:00Z",
+        "_validation_status": {},
+        "_submitted_by": "",
+        "at_house": {
+            "farm_id": "SLH-2203",
+            "farm_name": "مزرعة الريف الأخضر"
+        },
+        "engineer_data": {
+            "engineer_name": "م. أحمد طارق",
+            "__002": "الشرقية",
+            "visit_date": "2026-12-05",
+            "audit_type": "تفتيش سنوي PGS",
+            "__010": "شتوي 2026/2027"
+        },
+        "farm_details": {
+            "rep_name": "الحاج فتحي عبد العال",
+            "rep_phone": "01000000023",
+            "__009": "مملوكة لمالك واحد",
+            "farm_area": "1.0",
+            "gps_outline_of_farm": "30.627933 31.791623 18.0 3.2; 30.627933 31.792266 18.0 3.2; 30.627333 31.792266 18.0 3.2; 30.627333 31.791623 18.0 3.2; 30.627933 31.791623 18.0 3.2",
+            "__047": "طينية ثقيلة",
+            "__048": "ري بالتنقيط المطور",
+            "irrigation_amount_feddan_year": "2450"
+        },
+        "basins": [
+            {
+                "plot_owner": "الحاج فتحي عبد العال",
+                "basin_area": "1.0",
+                "farmer_phone": "01000000023"
+            }
+        ],
+        "boundary_trees": [
+            {
+                "tree_type": "جازورين",
+                "tree_number": "78",
+                "boundary_photo": ""
+            }
+        ],
+        "soil_samples": [
+            {
+                "sample_point": "30.627408 31.791816 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627558 31.792073 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627708 31.791816 18.0 3.1",
+                "soil_photo": ""
+            },
+            {
+                "sample_point": "30.627858 31.792073 18.0 3.1",
+                "soil_photo": ""
+            }
+        ],
+        "crops_current": [
+            {
+                "crop_name": "مانجو",
+                "season_tag": "شتوي 2026/2027",
+                "area_val": "1.0",
+                "expected_yield": "6.0 طن/فدان",
+                "crop_photo": ""
+            }
+        ],
+        "crops_prev": [
+            {
+                "crop_name": "ذرة شامية",
+                "season_tag": "صيفي 2026",
+                "area_val": "1.0",
+                "prev_yield": "3.8 طن/فدان"
+            }
+        ],
+        "docs": {
+            "tenure_photo": "",
+            "biodiversity_doc": "",
+            "gmo_doc": ""
+        }
+    }
+]
+
+DEMO_FARMS: List[Dict[str, Any]] = [
+    core.extract_farm_record(sub, i) for i, sub in enumerate(DEMO_SUBMISSIONS)
 ]
 
 
 @st.cache_data(ttl=300, max_entries=4)
-def load_kobo_data(token: str, server_url: str, asset_uid: str) -> List[Dict[str, Any]]:
+def load_kobo_data(
+    token: str, server_url: str, asset_uid: str
+) -> Tuple[List[Dict[str, Any]], str]:
+    """Returns (records, reason). A non-empty reason means live data could not be loaded."""
     if not token:
-        return []
+        return [], "missing_token"
+    if not asset_uid:
+        return [], "missing_asset"
     try:
         raw_list = store.fetch_kobo_submissions(server_url, asset_uid, token)
     except Exception as e:
         print(f"Kobo submissions fetch error: {e}")
-        return []
+        return [], "fetch_failed"
     if not raw_list:
-        return []
+        return [], "empty"
     try:
         schema_labels = store.fetch_kobo_asset_schema(server_url, asset_uid, token)
     except Exception:
@@ -288,7 +442,7 @@ def load_kobo_data(token: str, server_url: str, asset_uid: str) -> List[Dict[str
         except Exception as e:
             print(f"Error parsing farm record #{idx}: {e}")
             continue
-    return records
+    return records, "" if records else "unparsed"
 
 
 @st.cache_data(ttl=3600, max_entries=80)
@@ -445,11 +599,29 @@ token_to_use = SECRET_KOBO_TOKEN
 server_to_use = SECRET_KOBO_SERVER
 asset_to_use = SECRET_KOBO_ASSET
 
-# Fetch live data
-live_farms = []
-if token_to_use:
+# Fetch live data, and say plainly why the page is showing demo data instead
+live_farms: List[Dict[str, Any]] = []
+kobo_problem = ""
+if not token_to_use:
+    kobo_problem = "KOBO_TOKEN غير مضبوط في إعدادات Streamlit (st.secrets)."
+elif not asset_to_use:
+    kobo_problem = "KOBO_ASSET_UID غير مضبوط في إعدادات Streamlit (st.secrets)."
+else:
     with st.spinner("جاري سحب بيانات الاستمارات الحية من KoboToolbox..."):
-        live_farms = load_kobo_data(token_to_use, server_to_use, asset_to_use)
+        live_farms, kobo_reason = load_kobo_data(token_to_use, server_to_use, asset_to_use)
+    if kobo_reason == "fetch_failed":
+        kobo_problem = (
+            "تم رفض الرمز (KOBO_TOKEN) أو كود المشروع (KOBO_ASSET_UID)، أو تعذّر الوصول إلى Kobo."
+        )
+    elif kobo_reason == "empty":
+        kobo_problem = "استجاب Kobo بنجاح لكن لا توجد استمارات في هذا المشروع."
+    elif kobo_reason == "unparsed":
+        kobo_problem = "وصلت استمارات من Kobo لكن تعذّرت قراءة أي سجل منها (تحقق من كود النموذج)."
+    elif kobo_reason:
+        kobo_problem = f"تعذّر تحميل بيانات Kobo ({kobo_reason})."
+
+if kobo_problem:
+    st.warning("⚠️ " + kobo_problem + " تُعرض الآن بيانات تجريبية حتى يتم ضبط الاتصال.")
 
 raw_farms = [f for f in (live_farms if live_farms else DEMO_FARMS) if f and isinstance(f, dict)]
 if not raw_farms:

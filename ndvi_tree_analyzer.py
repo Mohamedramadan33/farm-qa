@@ -499,10 +499,13 @@ def _gate1_and_gate2_vegetation_mask(
     r, g, b = arr_rgb[:, :, 0], arr_rgb[:, :, 1], arr_rgb[:, :, 2]
     exg = (2.0 * g - r - b) / (r + g + b + 1e-6)
 
+    # Greenness is judged by ExG alone. A raw red/green ratio test (g > r * 0.94) used to
+    # sit here and rejected most real canopy: on the ISM-2015 probe, 137,735 pixels passed
+    # ExG and every other gate-1 test and failed only that ratio. The TypeScript pipeline
+    # dropped the same test in 7a47e80.
     veg_mask = (
         strict_mask
         & (exg > 0.045)
-        & (g > r * 0.94)
         & (hsv_s >= 0.14)
         & (hsv_v >= 0.16)
         & (hsv_v <= 0.88)
