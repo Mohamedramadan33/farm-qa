@@ -28,6 +28,7 @@ import streamlit as st
 from folium import Map, Polygon as FoliumPolygon, Marker, TileLayer, CircleMarker
 from streamlit_folium import st_folium
 
+import access_control
 import farm_qa_core as core
 import pgs_rules as pgs
 import team_store as store
@@ -667,24 +668,41 @@ raw_farms = [f for f in (live_farms if live_farms else DEMO_FARMS) if f and isin
 if not raw_farms:
     raw_farms = DEMO_FARMS
 
+# -------------------------------------------------------------------
+# ACCESS CONTROL (reviewers see only their own work, admins see all)
+# Applied here, before any count, filter, dataframe, dropdown or review
+# screen reads raw_farms, so every surface shows the same set.
+# -------------------------------------------------------------------
+CURRENT_USER_KEY = str(st.session_state.get("current_user") or "").lower().strip()
+IS_ADMIN_USER = store.is_admin(CURRENT_USER_KEY)
+
+raw_farms, _ASSIGNED_TO_BY_SID, _FARM_ID_BY_SID = access_control.visible_farms(
+    raw_farms,
+    user_key=CURRENT_USER_KEY,
+    is_admin=IS_ADMIN_USER,
+    assignments=st.session_state.assignments,
+    reviews_master=st.session_state.all_reviews.get("master", {}),
+    team_keys=wd.TEAM_KEYS,
+    display_name_of=wd.display_name,
+)
+
 if live_farms:
     data_source_badge = f"🟢 Kobo API حي ({len(raw_farms)} استمارة)"
 else:
     data_source_badge = f"⚪ وضع تجريبي ({len(DEMO_FARMS)} مزارع)"
 
-# Ensure default assignments for unassigned farms
+# Ensure default assignments for unassigned farms. Uses the resolution made
+# over the full farm list, so a reviewer signing in can never hand their own
+# farms to someone else just because the visible list is shorter.
 saved_assigns = st.session_state.assignments
 needs_save = False
-for idx, f in enumerate(raw_farms):
-    if not f or not isinstance(f, dict):
-        continue
-    sid = str(f.get("_id", idx + 1))
-    if sid not in saved_assigns:
-        saved_assigns[sid] = {
-            "to": wd.TEAM_KEYS[idx % len(wd.TEAM_KEYS)],
+for _sid, _reviewer in _ASSIGNED_TO_BY_SID.items():
+    if _sid not in saved_assigns:
+        saved_assigns[_sid] = {
+            "to": _reviewer,
             "by": "auto",
             "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "farm_id": f.get("farm_id", f"FARM-{sid}"),
+            "farm_id": _FARM_ID_BY_SID.get(_sid, f"FARM-{_sid}"),
         }
         needs_save = True
 if needs_save:
@@ -712,7 +730,7 @@ with st.sidebar:
         st.rerun()
 
     # Fair distribution button
-    if st.button("⚡ تقسيم الشغل العادل على الفريق", type="primary", **_STRETCH_KW):
+    if IS_ADMIN_USER and st.button("⚡ تقسيم الشغل العادل على الفريق", type="primary", **_STRETCH_KW):
         unval = [
             {
                 "subId": str(f.get("_id") or idx + 1),
@@ -795,7 +813,7 @@ if nav_choice == "📋 قائمة وبحث وتوزيع المزارع":
     with f_col2:
         filter_reviewer = st.selectbox(
             "المراجع المسند إليه:",
-            options=["الكل"] + wd.TEAM_KEYS,
+            options=["الكل"] + (wd.TEAM_KEYS if IS_ADMIN_USER else [CURRENT_USER_KEY]),
             format_func=lambda k: "جميع المراجعين" if k == "الكل" else wd.display_name(k),
         )
     with f_col3:
@@ -835,8 +853,7 @@ if nav_choice == "📋 قائمة وبحث وتوزيع المزارع":
         farmer = str(f.get("rep_name", ""))
         eng = str(f.get("engineer_name", ""))
         gov = str(f.get("governorate", ""))
-        assign_info = st.session_state.assignments.get(sid, {})
-        assigned_to = assign_info.get("to") or wd.TEAM_KEYS[idx % len(wd.TEAM_KEYS)]
+        assigned_to = _ASSIGNED_TO_BY_SID.get(sid) or wd.TEAM_KEYS[idx % len(wd.TEAM_KEYS)]
 
         rev = reviews_master.get(fid, {})
         rev_status = rev.get("Form_Status", "Pending Review")
@@ -1654,6 +1671,7 @@ elif nav_choice == "🌾 فحص المزرعة الشامل والصور وال�
                     "Form_Status": selected_status,
                     "General_Auditor_Note": auditor_notes,
                     "Auditor_Name": wd.display_name(st.session_state.current_user),
+                    "Auditor_Key": CURRENT_USER_KEY,
                     "Rejected_Items_Count": 0,
                     "Consolidated_Comments": "; ".join(f["message"] for f in rule_findings if not f.get("passed")),
                 }
