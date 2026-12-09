@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import farm_db
 import team_store as store
 import work_divider as wd
 
@@ -49,8 +50,15 @@ class UserStoreTests(unittest.TestCase):
         store.DATA_DIR, store.USERS_FILE, store.BOOTSTRAP_FILE = self._saved
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _read_users(self):
-        with open(store.USERS_FILE, "r", encoding="utf-8") as f:
+    def _db_users(self):
+        conn = farm_db.connect(self.tmp)
+        try:
+            return {r["user_key"]: dict(r) for r in conn.execute("SELECT * FROM users")}
+        finally:
+            conn.close()
+
+    def _bootstrap(self):
+        with open(store.BOOTSTRAP_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
 
     def test_shared_default_password_is_rejected(self):
@@ -63,10 +71,9 @@ class UserStoreTests(unittest.TestCase):
         self.assertTrue(store.is_password_hash(db[self.user]["password_hash"]))
         self.assertTrue(db[self.user]["must_change_password"])
 
-        with open(store.BOOTSTRAP_FILE, "r", encoding="utf-8") as f:
-            bootstrap = json.load(f)
-        first_login = bootstrap[self.user]
+        first_login = self._bootstrap()[self.user]
         self.assertNotEqual(first_login, "000000")
+        self.assertGreaterEqual(len(first_login), 10)
 
         verified = store.verify_user(self.user, first_login)
         self.assertIsNotNone(verified)
@@ -93,17 +100,19 @@ class UserStoreTests(unittest.TestCase):
         self.assertTrue(verified["must_change_password"])
         self.assertEqual(verified["name"], "Legacy Name")
 
-        on_disk = self._read_users()
+        row = self._db_users()[self.user]
+        self.assertTrue(store.is_password_hash(row["password_hash"]))
+        self.assertTrue(store.verify_password_hash(row["password_hash"], "legacy-secret"))
+        self.assertEqual(row["must_change_password"], 1)
+
+        # the plaintext must not be left behind on disk
+        with open(store.USERS_FILE, "r", encoding="utf-8") as f:
+            on_disk = json.load(f)
         self.assertNotIn("password", on_disk[self.user])
-        self.assertTrue(store.is_password_hash(on_disk[self.user]["password_hash"]))
-        # the migrated hash must still match the old password
-        self.assertTrue(
-            store.verify_password_hash(on_disk[self.user]["password_hash"], "legacy-secret")
-        )
 
     def test_update_password_rules(self):
-        db = store.get_users_db()
-        first_login = json.load(open(store.BOOTSTRAP_FILE, encoding="utf-8"))[self.user]
+        store.get_users_db()
+        first_login = self._bootstrap()[self.user]
 
         self.assertFalse(store.update_password(self.user, "short"))
         self.assertFalse(store.update_password(self.user, "000000"))
@@ -115,11 +124,18 @@ class UserStoreTests(unittest.TestCase):
         self.assertIsNotNone(verified)
         self.assertFalse(verified["must_change_password"])
 
-        on_disk = self._read_users()
-        self.assertNotIn("password", on_disk[self.user])
+        row = self._db_users()[self.user]
+        self.assertTrue(store.is_password_hash(row["password_hash"]))
+        self.assertEqual(row["must_change_password"], 0)
         if os.path.exists(store.BOOTSTRAP_FILE):
-            remaining = json.load(open(store.BOOTSTRAP_FILE, encoding="utf-8"))
-            self.assertNotIn(self.user, remaining)
+            self.assertNotIn(self.user, self._bootstrap())
+
+    def test_admin_flag_follows_configuration(self):
+        db = store.get_users_db()
+        self.assertTrue(db["mohamed"]["is_admin"])
+        self.assertFalse(db["mansy"]["is_admin"])
+        self.assertTrue(store.is_admin("Mohamed"))
+        self.assertFalse(store.is_admin("mansy"))
 
 
 if __name__ == "__main__":

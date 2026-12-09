@@ -14,6 +14,7 @@ import datetime
 from typing import Dict, Any, Optional, List
 import requests
 
+import farm_db
 from work_divider import TEAM, TEAM_KEYS, DEFAULT_PASSWORD, display_name
 
 _DEFAULT_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".data")
@@ -176,81 +177,104 @@ def _load_json(path: str, default: Any) -> Any:
     return default
 
 
-def _save_json(path: str, data: Any):
-    try:
-        _ensure_dir()
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"Warning: could not persist {path}: {e}")
+def _db():
+    """One short-lived SQLite handle per call (Streamlit runs in threads)."""
+    return farm_db.connect(DATA_DIR, password_hasher=hash_password)
+
+
+def _admin_keys() -> List[str]:
+    raw = os.environ.get("FARM_QA_ADMINS", "mohamed")
+    return [k.strip().lower() for k in raw.split(",") if k.strip()]
+
+
+def is_admin(user_key: str) -> bool:
+    """Admins see every farm. Configure with FARM_QA_ADMINS (comma separated)."""
+    return (user_key or "").lower().strip() in _admin_keys()
+
+
+def _upsert_user(conn, key: str, password_hash: str, must_change: bool,
+                 name: Optional[str] = None, email: Optional[str] = None):
+    stamp = farm_db.now_iso()
+    row = conn.execute("SELECT user_key FROM users WHERE user_key = ?", (key,)).fetchone()
+    admin_flag = 1 if is_admin(key) else 0
+    if row is None:
+        conn.execute(
+            "INSERT INTO users(user_key, password_hash, must_change_password, name, email, "
+            "is_admin, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (key, password_hash, 1 if must_change else 0, name, email, admin_flag, stamp, stamp),
+        )
+    else:
+        conn.execute(
+            "UPDATE users SET password_hash = ?, must_change_password = ?, "
+            "name = COALESCE(?, name), email = COALESCE(?, email), is_admin = ?, updated_at = ? "
+            "WHERE user_key = ?",
+            (password_hash, 1 if must_change else 0, name, email, admin_flag, stamp, key),
+        )
 
 
 def get_users_db() -> Dict[str, Dict[str, Any]]:
     """Users keyed by team key. Passwords are only ever stored as scrypt hashes.
 
-    Legacy plaintext entries in users.json are hashed on first read and the
-    plaintext field is dropped. Accounts that do not exist yet get a random
-    per-user first-login password with must_change_password set.
+    Legacy JSON users (including plaintext passwords) are imported into SQLite
+    on first open; accounts that do not exist yet get a random per-user
+    first-login password with must_change_password set.
     """
-    saved = _load_json(USERS_FILE, {})
-    if not isinstance(saved, dict):
-        saved = {}
-    changed = False
-
-    for k in TEAM_KEYS:
-        u = saved.get(k)
-        if not isinstance(u, dict):
-            saved[k] = {
-                "password_hash": hash_password(_new_first_login_password(k)),
-                "must_change_password": True,
-                "name": TEAM[k]["name"],
-                "email": TEAM[k]["email"],
-            }
-            changed = True
-            continue
-        if "name" not in u:
-            u["name"] = TEAM[k]["name"]
-            changed = True
-        if "email" not in u:
-            u["email"] = TEAM[k]["email"]
-            changed = True
-
-    # Migrate every plaintext password we find, including keys no longer in TEAM.
-    for k, u in list(saved.items()):
-        if not isinstance(u, dict):
-            continue
-        plain = u.pop("password", None)
-        if plain is not None:
-            changed = True
-            if isinstance(plain, str) and plain and not is_password_hash(plain):
-                u["password_hash"] = hash_password(plain)
-            u["must_change_password"] = True
-        if not is_password_hash(u.get("password_hash")):
-            u["password_hash"] = hash_password(_new_first_login_password(k))
-            u["must_change_password"] = True
-            changed = True
-
-    if changed:
-        _save_json(USERS_FILE, saved)
-    return saved
+    conn = _db()
+    try:
+        for k in TEAM_KEYS:
+            row = conn.execute("SELECT * FROM users WHERE user_key = ?", (k,)).fetchone()
+            if row is None or not is_password_hash(row["password_hash"]):
+                _upsert_user(
+                    conn,
+                    k,
+                    hash_password(_new_first_login_password(k)),
+                    must_change=True,
+                    name=TEAM[k]["name"],
+                    email=TEAM[k]["email"],
+                )
+            elif not row["name"] or not row["email"]:
+                conn.execute(
+                    "UPDATE users SET name = COALESCE(name, ?), email = COALESCE(email, ?) "
+                    "WHERE user_key = ?",
+                    (TEAM[k]["name"], TEAM[k]["email"], k),
+                )
+        conn.commit()
+        rows = conn.execute("SELECT * FROM users").fetchall()
+    finally:
+        conn.close()
+    return {
+        r["user_key"]: {
+            "password_hash": r["password_hash"],
+            "must_change_password": bool(r["must_change_password"]),
+            "name": r["name"] or "",
+            "email": r["email"] or "",
+            "is_admin": bool(r["is_admin"]),
+        }
+        for r in rows
+    }
 
 
 def verify_user(user_key: str, password: str) -> Optional[Dict[str, Any]]:
     key = (user_key or "").lower().strip()
     if not key or not isinstance(password, str) or not password:
         return None
-    users = get_users_db()
-    u = users.get(key)
-    if not isinstance(u, dict):
+    get_users_db()  # ensures the row exists and legacy hashes are migrated
+    conn = _db()
+    try:
+        row = conn.execute("SELECT * FROM users WHERE user_key = ?", (key,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
         return None
-    if not verify_password_hash(u.get("password_hash"), password):
+    if not verify_password_hash(row["password_hash"], password):
         return None
     team = TEAM.get(key, {})
     return {
         "key": key,
-        "name": u.get("name") or team.get("name") or key,
-        "email": u.get("email") or team.get("email") or "",
-        "must_change_password": bool(u.get("must_change_password", False)),
+        "name": row["name"] or team.get("name") or key,
+        "email": row["email"] or team.get("email") or "",
+        "must_change_password": bool(row["must_change_password"]),
+        "is_admin": bool(row["is_admin"]) or is_admin(key),
     }
 
 
@@ -261,32 +285,74 @@ def update_password(user_key: str, new_password: str) -> bool:
     if new_password == DEFAULT_PASSWORD:
         # the old shared default is never an acceptable password
         return False
-    users = get_users_db()
-    if key not in users:
-        return False
-    users[key]["password_hash"] = hash_password(new_password)
-    users[key].pop("password", None)
-    users[key]["must_change_password"] = False
-    _save_json(USERS_FILE, users)
-    _clear_bootstrap_password(key)
-    return True
+    get_users_db()
+    conn = _db()
+    try:
+        cur = conn.execute(
+            "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? "
+            "WHERE user_key = ?",
+            (hash_password(new_password), farm_db.now_iso(), key),
+        )
+        conn.commit()
+        ok = cur.rowcount > 0
+    finally:
+        conn.close()
+    if ok:
+        _clear_bootstrap_password(key)
+    return ok
 
 
 def get_all_reviews() -> Dict[str, Any]:
-    return _load_json(REVIEWS_FILE, {"master": {}, "fields": {}})
+    conn = _db()
+    try:
+        master: Dict[str, Any] = {}
+        for r in conn.execute("SELECT farm_id, payload FROM reviews"):
+            try:
+                master[r["farm_id"]] = json.loads(r["payload"])
+            except Exception:
+                continue
+        fields: Dict[str, Any] = {}
+        for r in conn.execute("SELECT farm_id, payload FROM field_decisions"):
+            try:
+                fields[r["farm_id"]] = json.loads(r["payload"])
+            except Exception:
+                continue
+        photos: Dict[str, Any] = {}
+        for r in conn.execute("SELECT farm_id, payload FROM photo_decisions"):
+            try:
+                photos[r["farm_id"]] = json.loads(r["payload"])
+            except Exception:
+                continue
+    finally:
+        conn.close()
+    return {"master": master, "fields": fields, "photos": photos}
 
 
 def save_master_review(farm_id: str, submission_id: str, record: Dict[str, Any]):
-    data = get_all_reviews()
     record["farm_id"] = str(farm_id)
     record["submission_id"] = str(submission_id)
     record["Reviewed_At"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    data["master"][str(farm_id)] = record
-    _save_json(REVIEWS_FILE, data)
+    conn = _db()
+    try:
+        conn.execute(
+            "INSERT INTO reviews(farm_id, submission_id, payload, reviewed_at, updated_at) "
+            "VALUES(?,?,?,?,?) ON CONFLICT(farm_id) DO UPDATE SET "
+            "submission_id = excluded.submission_id, payload = excluded.payload, "
+            "reviewed_at = excluded.reviewed_at, updated_at = excluded.updated_at",
+            (
+                str(farm_id),
+                str(submission_id),
+                json.dumps(record, ensure_ascii=False),
+                record["Reviewed_At"],
+                farm_db.now_iso(),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def save_field_decisions(farm_id: str, field_rows: List[Dict[str, Any]]):
-    data = get_all_reviews()
     filtered = [
         f for f in field_rows
         if f.get("Field_Key", "").startswith("_AI_")
@@ -294,48 +360,135 @@ def save_field_decisions(farm_id: str, field_rows: List[Dict[str, Any]]):
         or f.get("Suggested_Correction_or_Comment", "").strip() != ""
         or f.get("Attach_to_Summary")
     ]
-    data["fields"][str(farm_id)] = filtered
-    _save_json(REVIEWS_FILE, data)
+    conn = _db()
+    try:
+        conn.execute(
+            "INSERT INTO field_decisions(farm_id, payload, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(farm_id) DO UPDATE SET payload = excluded.payload, "
+            "updated_at = excluded.updated_at",
+            (str(farm_id), json.dumps(filtered, ensure_ascii=False), farm_db.now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def save_photo_decision(farm_id: str, photo_key: str, decision: str, comment: str):
-    data = get_all_reviews()
-    if "photos" not in data:
-        data["photos"] = {}
     fid = str(farm_id)
-    if fid not in data["photos"]:
-        data["photos"][fid] = {}
-    data["photos"][fid][photo_key] = {
-        "decision": decision,
-        "comment": comment,
-        "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-    }
-    _save_json(REVIEWS_FILE, data)
+    conn = _db()
+    try:
+        row = conn.execute(
+            "SELECT payload FROM photo_decisions WHERE farm_id = ?", (fid,)
+        ).fetchone()
+        decisions: Dict[str, Any] = {}
+        if row is not None:
+            try:
+                decisions = json.loads(row["payload"]) or {}
+            except Exception:
+                decisions = {}
+        decisions[photo_key] = {
+            "decision": decision,
+            "comment": comment,
+            "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+        conn.execute(
+            "INSERT INTO photo_decisions(farm_id, payload, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(farm_id) DO UPDATE SET payload = excluded.payload, "
+            "updated_at = excluded.updated_at",
+            (fid, json.dumps(decisions, ensure_ascii=False), farm_db.now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_photo_decisions(farm_id: str) -> Dict[str, Any]:
-    data = get_all_reviews()
-    return data.get("photos", {}).get(str(farm_id), {})
-
+    conn = _db()
+    try:
+        row = conn.execute(
+            "SELECT payload FROM photo_decisions WHERE farm_id = ?", (str(farm_id),)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return {}
+    try:
+        return json.loads(row["payload"]) or {}
+    except Exception:
+        return {}
 
 
 def get_assignments() -> Dict[str, Dict[str, Any]]:
-    return _load_json(ASSIGNMENTS_FILE, {})
+    conn = _db()
+    try:
+        rows = conn.execute("SELECT submission_id, payload FROM assignments").fetchall()
+    finally:
+        conn.close()
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        try:
+            out[r["submission_id"]] = json.loads(r["payload"])
+        except Exception:
+            continue
+    return out
 
 
 def save_assignments(assignments: Dict[str, Dict[str, Any]]):
-    _save_json(ASSIGNMENTS_FILE, assignments)
+    """Replace the assignment table with this mapping (the caller passes all of it)."""
+    conn = _db()
+    try:
+        keep = [str(k) for k in assignments.keys()]
+        if keep:
+            placeholders = ",".join("?" for _ in keep)
+            conn.execute(
+                f"DELETE FROM assignments WHERE submission_id NOT IN ({placeholders})", keep
+            )
+        else:
+            conn.execute("DELETE FROM assignments")
+        for sub_id, rec in assignments.items():
+            if not isinstance(rec, dict):
+                continue
+            conn.execute(
+                "INSERT INTO assignments(submission_id, user_key, farm_id, assigned_by, "
+                "assigned_at, payload) VALUES(?,?,?,?,?,?) ON CONFLICT(submission_id) DO UPDATE SET "
+                "user_key = excluded.user_key, farm_id = excluded.farm_id, "
+                "assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at, "
+                "payload = excluded.payload",
+                (
+                    str(sub_id),
+                    str(rec.get("to") or ""),
+                    str(rec.get("farm_id") or ""),
+                    str(rec.get("by") or ""),
+                    str(rec.get("at") or ""),
+                    json.dumps(rec, ensure_ascii=False),
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def set_assignment(sub_id: str, to_member: str, by_user: str = "manual", farm_id: str = ""):
-    assigns = get_assignments()
-    assigns[str(sub_id)] = {
+    rec = {
         "to": to_member,
         "by": by_user,
         "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "farm_id": str(farm_id),
     }
-    save_assignments(assigns)
+    conn = _db()
+    try:
+        conn.execute(
+            "INSERT INTO assignments(submission_id, user_key, farm_id, assigned_by, "
+            "assigned_at, payload) VALUES(?,?,?,?,?,?) ON CONFLICT(submission_id) DO UPDATE SET "
+            "user_key = excluded.user_key, farm_id = excluded.farm_id, "
+            "assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at, "
+            "payload = excluded.payload",
+            (str(sub_id), to_member, str(farm_id), by_user, rec["at"],
+             json.dumps(rec, ensure_ascii=False)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def sync_to_kobo_validation(

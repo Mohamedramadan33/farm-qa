@@ -48,13 +48,29 @@ SQLite at `.data/farm-qa.sqlite` (override with `FARM_QA_DB_PATH`). The database
 with a 5s busy timeout, so a restart no longer wipes the day and two auditors can save at the
 same time. `.data/` is gitignored.
 
+### Python (Streamlit) path
+
+The Streamlit app keeps its own store at `.data/farm_qa_python.sqlite` (users, sessions,
+reviews, field decisions, photo decisions, assignments). It is standard-library `sqlite3` in WAL
+mode, one short-lived connection per call. The old `users.json`, `reviews.json` and
+`assignments.json` are imported once on first open; plaintext passwords are hashed during the
+import and removed from the file, and the JSON files are left untouched afterwards.
+
+- Passwords are scrypt hashes (`N=2^14, r=8, p=1`) with a per-password salt, compared in
+  constant time. The shared `000000` is refused by the store and by the UI.
+- A new account gets a random first-login password, printed once to the console and written to
+  `.data/first_login_passwords.json` (mode 0600) until that person sets their own. The app
+  forces a password change at that point.
+- Admins see every farm; reviewers only see the farms `work_divider.py` assigned to them.
+  `FARM_QA_ADMINS` is a comma-separated list of team keys and defaults to `mohamed`.
+
 ## Tests
 
 ```bash
 npm test                                   # all TypeScript tests (node:test via tsx)
 npm run lint                               # tsc --noEmit
 npm run build                              # tsc -b && vite build
-python3 -m unittest tests.test_pipeline    # Python pipeline tests
+python3 -m unittest tests.test_pipeline tests.test_auth tests.test_db   # Python tests
 ```
 
 ### Measuring tree counts
