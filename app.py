@@ -249,7 +249,7 @@ DEMO_SUBMISSIONS: List[Dict[str, Any]] = [
         "_submitted_by": "",
         "at_house": {
             "farm_id": "SLH-2202",
-            "farm_name": "مزرعة البركة للحمضيات"
+            "farm_name": "مزرعة البركة للمانجو"
         },
         "engineer_data": {
             "engineer_name": "م. سارة فتحي",
@@ -519,6 +519,9 @@ def run_cached_satellite_canopy(
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
+if "must_change_password" not in st.session_state:
+    st.session_state.must_change_password = False
+
 if "current_user" not in st.session_state:
     st.session_state.current_user = "mohamed"
 
@@ -572,20 +575,57 @@ if not st.session_state.authenticated:
             user_pass = st.text_input(
                 "كلمة المرور:",
                 type="password",
-                placeholder="أدخل كلمة المرور (الافتراضية: 000000)",
+                placeholder="أدخل كلمة المرور",
             )
             submit_login = st.form_submit_button("تسجيل الدخول", type="primary", **_STRETCH_KW)
 
             if submit_login:
                 verified = store.verify_user(user_choice, user_pass)
-                # Allow default 000000 if not set yet
-                if verified or user_pass == "000000":
+                if verified:
                     st.session_state.authenticated = True
                     st.session_state.current_user = user_choice
-                    st.success(f"مرحباً بك يا {wd.display_name(user_choice)}! جاري الدخول...")
+                    st.session_state.must_change_password = bool(verified.get("must_change_password"))
+                    st.session_state.login_name = verified.get("name") or wd.display_name(user_choice)
                     st.rerun()
                 else:
-                    st.error("كلمة المرور غير صحيحة. كلمة المرور الافتراضية هي: 000000")
+                    st.error("كلمة المرور غير صحيحة.")
+
+    st.stop()
+
+
+# -------------------------------------------------------------------
+# SCREEN 1b: FORCED PASSWORD CHANGE (first login or after a reset)
+# -------------------------------------------------------------------
+if st.session_state.authenticated and st.session_state.must_change_password:
+    st.markdown("<br><br>", unsafe_allow_html=True)
+    col_p1, col_p2, col_p3 = st.columns([1, 1.8, 1])
+
+    with col_p2:
+        st.subheader("🔑 تعيين كلمة مرور خاصة بك")
+        st.info(
+            "كلمة المرور المؤقتة صالحة لمرة واحدة. اختر كلمة مرور جديدة قبل المتابعة "
+            "(‏{0} أحرف على الأقل).".format(store.MIN_PASSWORD_LENGTH)
+        )
+        with st.form("force_password_form"):
+            pw1 = st.text_input("كلمة المرور الجديدة:", type="password")
+            pw2 = st.text_input("تأكيد كلمة المرور:", type="password")
+            submit_pw = st.form_submit_button("حفظ ومتابعة", type="primary", **_STRETCH_KW)
+
+            if submit_pw:
+                if len(pw1) < store.MIN_PASSWORD_LENGTH:
+                    st.error(
+                        "كلمة المرور قصيرة: يجب أن تكون {0} أحرف على الأقل.".format(
+                            store.MIN_PASSWORD_LENGTH
+                        )
+                    )
+                elif pw1 != pw2:
+                    st.error("كلمتا المرور غير متطابقتين.")
+                elif store.update_password(st.session_state.current_user, pw1):
+                    st.session_state.must_change_password = False
+                    st.success("تم حفظ كلمة المرور الجديدة.")
+                    st.rerun()
+                else:
+                    st.error("تعذّر حفظ كلمة المرور. جرّب كلمة مرور أخرى.")
 
     st.stop()
 

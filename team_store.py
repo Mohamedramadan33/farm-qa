@@ -3,8 +3,12 @@
 team_store.py — Team authentication, review states, and remote sync (Airtable / KoboToolbox).
 """
 
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import tempfile
 import datetime
 from typing import Dict, Any, Optional, List
@@ -33,6 +37,125 @@ DATA_DIR = _resolve_data_dir()
 REVIEWS_FILE = os.path.join(DATA_DIR, "reviews.json")
 USERS_FILE = os.path.join(DATA_DIR, "users.json")
 ASSIGNMENTS_FILE = os.path.join(DATA_DIR, "assignments.json")
+BOOTSTRAP_FILE = os.path.join(DATA_DIR, "first_login_passwords.json")
+
+MIN_PASSWORD_LENGTH = 8
+
+# scrypt cost parameters (OWASP-ish baseline for interactive logins).
+_SCRYPT_N = 2 ** 14
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_SCRYPT_MAXMEM = 128 * 1024 * 1024
+
+
+def hash_password(password: str) -> str:
+    """Return a self-describing scrypt hash with a fresh random salt."""
+    if not isinstance(password, str) or not password:
+        raise ValueError("password must be a non-empty string")
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        dklen=_SCRYPT_DKLEN,
+        maxmem=_SCRYPT_MAXMEM,
+    )
+    return "scrypt${}${}${}${}${}".format(
+        _SCRYPT_N,
+        _SCRYPT_R,
+        _SCRYPT_P,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(dk).decode("ascii"),
+    )
+
+
+def is_password_hash(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith("scrypt$")
+
+
+def _parse_password_hash(stored: Any):
+    if not is_password_hash(stored):
+        return None
+    try:
+        algo, n, r, p, salt_b64, dk_b64 = stored.split("$")
+        if algo != "scrypt":
+            return None
+        return int(n), int(r), int(p), base64.b64decode(salt_b64), base64.b64decode(dk_b64)
+    except Exception:
+        return None
+
+
+def verify_password_hash(stored: Any, password: Any) -> bool:
+    """Constant-time check of a password against a stored scrypt hash."""
+    parsed = _parse_password_hash(stored)
+    if not parsed or not isinstance(password, str) or not password:
+        return False
+    n, r, p, salt, expected = parsed
+    try:
+        dk = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=n,
+            r=r,
+            p=p,
+            dklen=len(expected),
+            maxmem=_SCRYPT_MAXMEM,
+        )
+    except Exception:
+        return False
+    return hmac.compare_digest(dk, expected)
+
+
+def _write_bootstrap_passwords(data: Dict[str, str]):
+    try:
+        _ensure_dir()
+        tmp = BOOTSTRAP_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, BOOTSTRAP_FILE)
+    except Exception as e:
+        print(f"Warning: could not write {BOOTSTRAP_FILE}: {e}")
+
+
+def _record_bootstrap_password(user_key: str, password: str):
+    """Keep the one-time password next to the data dir (0600) so a missed console line is recoverable."""
+    data = _load_json(BOOTSTRAP_FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    data[user_key] = password
+    _write_bootstrap_passwords(data)
+
+
+def _clear_bootstrap_password(user_key: str):
+    try:
+        if not os.path.exists(BOOTSTRAP_FILE):
+            return
+        data = _load_json(BOOTSTRAP_FILE, {})
+        if not isinstance(data, dict) or user_key not in data:
+            return
+        data.pop(user_key)
+        if data:
+            _write_bootstrap_passwords(data)
+        else:
+            os.remove(BOOTSTRAP_FILE)
+    except Exception:
+        pass
+
+
+def _new_first_login_password(user_key: str) -> str:
+    """Random per-user first-login password; never the shared '000000'."""
+    password = secrets.token_urlsafe(9)
+    print("=" * 68)
+    print(f" Farm QA: generated a first-login password for '{user_key}': {password}")
+    print(" Sign in with it once; the app then forces you to choose your own.")
+    print(f" (also saved to {BOOTSTRAP_FILE} until the password is changed)")
+    print("=" * 68)
+    _record_bootstrap_password(user_key, password)
+    return password
 
 
 def _ensure_dir():
@@ -63,44 +186,90 @@ def _save_json(path: str, data: Any):
 
 
 def get_users_db() -> Dict[str, Dict[str, Any]]:
-    default_users = {
-        k: {
-            "password": DEFAULT_PASSWORD,
-            "must_change_password": True,
-            "name": TEAM[k]["name"],
-            "email": TEAM[k]["email"],
-        }
-        for k in TEAM_KEYS
-    }
+    """Users keyed by team key. Passwords are only ever stored as scrypt hashes.
+
+    Legacy plaintext entries in users.json are hashed on first read and the
+    plaintext field is dropped. Accounts that do not exist yet get a random
+    per-user first-login password with must_change_password set.
+    """
     saved = _load_json(USERS_FILE, {})
-    for k, v in default_users.items():
-        if k not in saved:
-            saved[k] = v
+    if not isinstance(saved, dict):
+        saved = {}
+    changed = False
+
+    for k in TEAM_KEYS:
+        u = saved.get(k)
+        if not isinstance(u, dict):
+            saved[k] = {
+                "password_hash": hash_password(_new_first_login_password(k)),
+                "must_change_password": True,
+                "name": TEAM[k]["name"],
+                "email": TEAM[k]["email"],
+            }
+            changed = True
+            continue
+        if "name" not in u:
+            u["name"] = TEAM[k]["name"]
+            changed = True
+        if "email" not in u:
+            u["email"] = TEAM[k]["email"]
+            changed = True
+
+    # Migrate every plaintext password we find, including keys no longer in TEAM.
+    for k, u in list(saved.items()):
+        if not isinstance(u, dict):
+            continue
+        plain = u.pop("password", None)
+        if plain is not None:
+            changed = True
+            if isinstance(plain, str) and plain and not is_password_hash(plain):
+                u["password_hash"] = hash_password(plain)
+            u["must_change_password"] = True
+        if not is_password_hash(u.get("password_hash")):
+            u["password_hash"] = hash_password(_new_first_login_password(k))
+            u["must_change_password"] = True
+            changed = True
+
+    if changed:
+        _save_json(USERS_FILE, saved)
     return saved
 
 
 def verify_user(user_key: str, password: str) -> Optional[Dict[str, Any]]:
+    key = (user_key or "").lower().strip()
+    if not key or not isinstance(password, str) or not password:
+        return None
     users = get_users_db()
-    u = users.get(user_key.lower().strip())
-    if u and u.get("password") == password:
-        return {
-            "key": user_key.lower().strip(),
-            "name": u["name"],
-            "email": u["email"],
-            "must_change_password": u.get("must_change_password", False),
-        }
-    return None
+    u = users.get(key)
+    if not isinstance(u, dict):
+        return None
+    if not verify_password_hash(u.get("password_hash"), password):
+        return None
+    team = TEAM.get(key, {})
+    return {
+        "key": key,
+        "name": u.get("name") or team.get("name") or key,
+        "email": u.get("email") or team.get("email") or "",
+        "must_change_password": bool(u.get("must_change_password", False)),
+    }
 
 
 def update_password(user_key: str, new_password: str) -> bool:
+    key = (user_key or "").lower().strip()
+    if not isinstance(new_password, str) or len(new_password) < MIN_PASSWORD_LENGTH:
+        return False
+    if new_password == DEFAULT_PASSWORD:
+        # the old shared default is never an acceptable password
+        return False
     users = get_users_db()
-    k = user_key.lower().strip()
-    if k in users and len(new_password) >= 6:
-        users[k]["password"] = new_password
-        users[k]["must_change_password"] = False
-        _save_json(USERS_FILE, users)
-        return True
-    return False
+    if key not in users:
+        return False
+    users[key]["password_hash"] = hash_password(new_password)
+    users[key].pop("password", None)
+    users[key]["must_change_password"] = False
+    _save_json(USERS_FILE, users)
+    _clear_bootstrap_password(key)
+    return True
 
 
 def get_all_reviews() -> Dict[str, Any]:
