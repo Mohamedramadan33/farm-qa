@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+dist
+.venv
+venv
+__pycache__
+*.py[cod]
+.env
+.env.local
+*.log
+.DS_Store
+dataset/

@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+# Farm QA Audit - YOLOv8 tree detection microservice (inference_service.py)
+#
+#   docker build -f Dockerfile.inference -t farmqa-inference .
+#   docker run --rm -p 8001:8001 farmqa-inference
+#
+# The image also runs the Streamlit dashboard (see docker-compose.yml):
+#   docker run --rm -p 8501:8501 farmqa-inference \
+#     streamlit run app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
+#
+# NOTE: this image has not been built yet. The torch CPU index and every Python
+# dependency were resolved for CPython 3.12 / linux-x86_64, but the build and a
+# real YOLO inference run still need to happen on a machine with Docker.
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    YOLO_INFER_PORT=8001 \
+    YOLO_MODEL_PATH=models/best.pt \
+    STREAMLIT_SERVER_HEADLESS=true
+
+WORKDIR /app
+
+# libgomp1: numpy/torch OpenMP runtime. libgl1 + libglib2.0-0: OpenCV.
+# curl is only used by HEALTHCHECK.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgomp1 libgl1 libglib2.0-0 curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# CPU-only torch first, so ultralytics does not drag in the CUDA wheels (~2.5 GB).
+RUN pip install --upgrade pip \
+    && pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+
+COPY requirements.txt ./
+RUN pip install -r requirements.txt
+
+COPY . .
+
+RUN useradd --create-home --uid 1000 app \
+    && chown -R app:app /app
+USER app
+
+EXPOSE 8001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:8001/health" || exit 1
+
+CMD ["uvicorn", "inference_service:app", "--host", "0.0.0.0", "--port", "8001"]

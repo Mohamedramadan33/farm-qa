@@ -26,6 +26,42 @@ The application runs on `http://0.0.0.0:3000`. `.env` is read by the server at b
 Set `KOBO_ASSET_UID` in `.env` to your own project's asset UID; there is no default in the code.
 Without `KOBO_TOKEN` the app runs on the bundled seed submissions.
 
+## Run with Docker
+
+```bash
+cp .env.example .env      # KOBO_TOKEN / GEMINI_API_KEY are optional: without them the app runs on the bundled seed data
+docker compose up --build
+```
+
+- React console: <http://localhost:3000>
+- YOLO inference service: <http://localhost:8001/health>
+- Streamlit dashboard (opt-in): `docker compose --profile dashboard up --build` → <http://localhost:8501>
+
+Single images:
+
+```bash
+docker build -t farmqa-web . && docker run --rm -p 3000:3000 --env-file .env farmqa-web
+docker build -f Dockerfile.inference -t farmqa-inference . && docker run --rm -p 8001:8001 farmqa-inference
+```
+
+What the images do:
+
+- `Dockerfile` (console): Node 24, `npm ci` from the committed `package-lock.json`, `npm run build`,
+  then serves `dist/` through `server.ts` with `NODE_ENV=production`. It reads `PORT`, so the same
+  image runs on any port. Its healthcheck asks for `/`, because every `/api` route needs a session.
+- `Dockerfile.inference`: Python 3.12 with CPU-only torch installed first, so ultralytics does not
+  drag in the CUDA wheels, then `requirements.txt`, then `uvicorn inference_service:app` on 8001.
+  `/health` is its healthcheck, and `YOLO_MODEL_PATH` points at the weights.
+- `docker-compose.yml` gives the console a named volume for `/app/.data` (the SQLite database with
+  reviews, sessions and the audit log) and points it at the inference service through
+  `YOLO_INFER_URL=http://inference:8001`.
+
+Not verified: `docker build` and `docker compose up` were not run, because no Docker daemon was
+available where this was prepared. What was run against the current `main` (10 Dec 2026, Node
+22.23.5): `npm ci` (259 packages), `npm test` (23 tests, all pass), `npm run build`, and
+`NODE_ENV=production PORT=3222 npx tsx server.ts` → `GET /` 200, `GET /api/auth/me` 401 as
+expected, SQLite at `.data/farm-qa.sqlite`.
+
 ## Authentication
 
 - Sign-in is verified **on the server**. Passwords are stored as scrypt hashes in the local
